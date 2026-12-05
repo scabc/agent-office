@@ -10,7 +10,7 @@ import type {
 import { api } from '../api/client';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { AvatarBadge } from './AvatarBadge';
-import { CLI_BRAND_MAP, TIER_META } from './StudioCliModelPicker';
+import { CLI_BRAND_MAP, getCliAuthBadge, TIER_META } from './StudioCliModelPicker';
 import {
   ApprovalsIcon,
   ArrowRightIcon,
@@ -56,6 +56,7 @@ export const AgentInspectorDrawer: React.FC = () => {
     selectedAgentId,
     activeRoomId,
     discoveredClis,
+    refreshClis,
     selectAgent,
     appendMentionToComposer,
     openApprovalInGovernance,
@@ -69,6 +70,7 @@ export const AgentInspectorDrawer: React.FC = () => {
       selectedAgentId: s.selectedAgentId,
       activeRoomId: s.activeRoomId,
       discoveredClis: s.discoveredClis,
+      refreshClis: s.refreshClis,
       selectAgent: s.selectAgent,
       appendMentionToComposer: s.appendMentionToComposer,
       openApprovalInGovernance: s.openApprovalInGovernance,
@@ -97,6 +99,9 @@ export const AgentInspectorDrawer: React.FC = () => {
 
   const [probing, setProbing] = useState<'fast' | 'live' | null>(null);
   const [probeResult, setProbeResult] = useState<AgentTestResult | null>(null);
+  const [authActionMsg, setAuthActionMsg] = useState<string | null>(null);
+  const [launchingAuth, setLaunchingAuth] = useState(false);
+  const [refreshingAuth, setRefreshingAuth] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
   const agent = agents.find((a) => a.id === selectedAgentId);
@@ -142,6 +147,7 @@ export const AgentInspectorDrawer: React.FC = () => {
   useEffect(() => {
     if (!agent) return;
     setProbeResult(null);
+    setAuthActionMsg(null);
     setModelMenuOpen(false);
     setModelQuery('');
     setManualModel(agent.config_summary.model || '');
@@ -257,6 +263,35 @@ export const AgentInspectorDrawer: React.FC = () => {
       setProbeResult({ ok: false, message: (err as Error).message });
     } finally {
       setProbing(null);
+    }
+  };
+
+  const handleLaunchAuthFromInspector = async () => {
+    if (!activeDriver?.loginCommand || launchingAuth) return;
+    setLaunchingAuth(true);
+    setAuthActionMsg(null);
+    try {
+      const res = await api.launchCliAuth(activeDriver.id);
+      if (!res.launched && navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(res.command);
+      }
+      setAuthActionMsg(res.message);
+    } catch (err) {
+      setAuthActionMsg((err as Error).message);
+    } finally {
+      setLaunchingAuth(false);
+    }
+  };
+
+  const handleRefreshAuthFromInspector = async () => {
+    setRefreshingAuth(true);
+    try {
+      await refreshClis(true);
+      flashSaved('认证已刷新');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setRefreshingAuth(false);
     }
   };
 
@@ -410,6 +445,59 @@ export const AgentInspectorDrawer: React.FC = () => {
                   <option value="custom">自定义 CLI 命令</option>
                 </select>
               </div>
+
+              {/* CLI Auth Status & Quick Terminal Login Entry */}
+              {activeDriver && activeDriver.installed && (() => {
+                const authBadge = getCliAuthBadge(activeDriver);
+                return (
+                  <div className="rounded-lg bg-white/80 border border-[var(--ao-border-subtle)] px-2 py-1.5 space-y-1">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className={`text-[9.5px] px-1.5 py-0.2 rounded-full font-medium shrink-0 ${authBadge.cls}`}>
+                          {authBadge.label}
+                        </span>
+                        <span className="text-[10.5px] text-gray-600 truncate">
+                          {activeDriver.authDetail || activeDriver.loginHint}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {activeDriver.loginCommand && (
+                          <button
+                            type="button"
+                            disabled={launchingAuth}
+                            onClick={() => void handleLaunchAuthFromInspector()}
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-medium cursor-pointer ${
+                              activeDriver.authStatus === 'authenticated'
+                                ? 'bg-gray-100 hover:bg-gray-200 text-gray-700'
+                                : 'bg-gray-900 hover:bg-gray-800 text-white'
+                            }`}
+                          >
+                            {launchingAuth
+                              ? '打开中…'
+                              : activeDriver.id === 'ollama'
+                                ? '启动服务'
+                                : activeDriver.authStatus === 'authenticated'
+                                  ? '终端重登'
+                                  : '终端登录'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={refreshingAuth}
+                          onClick={() => void handleRefreshAuthFromInspector()}
+                          title="刷新认证状态"
+                          className="p-1 rounded text-gray-400 hover:text-gray-800 hover:bg-black/[0.04] cursor-pointer"
+                        >
+                          <RefreshIcon size={10.5} className={refreshingAuth ? 'animate-spin' : ''} />
+                        </button>
+                      </div>
+                    </div>
+                    {authActionMsg && (
+                      <div className="text-[10px] text-indigo-700 truncate">{authActionMsg}</div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* Live Model Hot-Switch */}
               <div className="space-y-1.5">

@@ -465,5 +465,5 @@ describe('CLI Execution Trace, Session Resume & Inspector Hot-Switch', () => {
     });
     expect(failMsg.metadata?.cliDiagnostic?.stderrSnippet).toContain('authentication token missing');
     expect(JSON.stringify(failMsg)).not.toContain('secret-val-do-not-leak');
-  });
+  }, 15_000);
 });

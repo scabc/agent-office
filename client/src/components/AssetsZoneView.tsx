@@ -17,6 +17,8 @@ import { useOfficeStore } from '../store/useOfficeStore';
 import { AvatarBadge } from './AvatarBadge';
 import {
   API_PROVIDER_CARDS,
+  CliAuthActionBanner,
+  getCliAuthBadge,
   StudioKernelSummaryBanner,
   VisualApiProviderGallery,
   VisualCliGallery,
@@ -466,6 +468,13 @@ export const AssetsZoneView: React.FC = () => {
     }
   };
 
+  const handleRefreshCliAuth = async () => {
+    await handleRescanClis();
+    if (cliPreset && cliPreset !== 'custom') {
+      await handleRefreshCliModels();
+    }
+  };
+
   const selectApiProviderCard = (preset: ApiProviderCardSpec) => {
     setApiPresetId(preset.id);
     setBaseUrl(preset.baseUrl);
@@ -651,16 +660,17 @@ export const AssetsZoneView: React.FC = () => {
 
               {installedClis.length > 0 && (
                 <div className="ao-kpi-tile p-2.5 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="text-[11px] font-semibold text-emerald-800">
-                      本机已探测 {installedClis.length} 个 CLI
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="text-[11px] font-semibold text-emerald-800 whitespace-nowrap truncate">
+                      已探测 {installedClis.length} 个 CLI ·{' '}
+                      {installedClis.filter((c) => c.authStatus === 'authenticated').length} 个就绪
                     </div>
                     <button
                       type="button"
                       disabled={refreshingClis}
                       onClick={() => void handleRescanClis()}
                       title="重新扫描本机 CLI"
-                      className="text-[10.5px] text-gray-500 hover:text-gray-900 inline-flex items-center gap-0.5 cursor-pointer"
+                      className="text-[10.5px] text-gray-500 hover:text-gray-900 inline-flex items-center gap-0.5 whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <RefreshIcon size={11} />
                       <span>刷新</span>
@@ -705,7 +715,13 @@ export const AssetsZoneView: React.FC = () => {
                                 <span className="truncate font-medium">{cli.command}</span>
                               </span>
                               <span className="text-[9.5px] text-gray-400 shrink-0">
-                                {alreadyAdded ? '已接入' : cli.version?.split(' ')[0] || '可用'}
+                                {alreadyAdded
+                                  ? '已接入'
+                                  : cli.authStatus === 'unauthenticated'
+                                    ? '未登录'
+                                    : cli.authStatus === 'offline'
+                                      ? '未启动'
+                                      : cli.version?.split(' ')[0] || '可用'}
                               </span>
                             </label>
                           );
@@ -932,6 +948,15 @@ export const AssetsZoneView: React.FC = () => {
                     onSelectCustom={selectCustomCli}
                     onRescan={() => void handleRescanClis()}
                   />
+
+                  {/* Live CLI Auth Status & One-Click Terminal Login Entry */}
+                  {cliPreset !== 'custom' && activeCliInfo?.installed && (
+                    <CliAuthActionBanner
+                      cli={activeCliInfo}
+                      refreshing={refreshingClis}
+                      onRefreshAuth={() => void handleRefreshCliAuth()}
+                    />
+                  )}
 
                   {/* Active CLI Description */}
                   {activeCliInfo && (

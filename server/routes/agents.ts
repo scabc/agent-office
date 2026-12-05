@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { Router } from 'express';
 import type { AdapterType, AgentConfig, AgentStatus } from '../../shared/types.ts';
 import { getCliDriverSpec } from '../adapters/cliDrivers.ts';
@@ -31,6 +32,66 @@ export function createAgentsRouter(
       forceRefresh,
     });
     res.json(result);
+  });
+
+  router.post('/adapters/auth/launch', (req, res) => {
+    const preset = String((req.body as { preset?: string } | undefined)?.preset || '').trim();
+    const driver = getCliDriverSpec(preset);
+    if (!driver || !driver.loginCommand) {
+      res.status(400).json({
+        ok: false,
+        error: '该 CLI 暂不支持终端一键登录，请参考环境变量或客户端登录提示',
+      });
+      return;
+    }
+    const command = driver.loginCommand;
+    if (process.env.AGENT_OFFICE_DISABLE_TERMINAL_LAUNCH === '1' || process.platform !== 'darwin') {
+      res.json({
+        ok: true,
+        launched: false,
+        command,
+        message: '请复制该命令到本地终端执行',
+      });
+      return;
+    }
+
+    execFile(
+      'osascript',
+      [
+        '-e',
+        'on run argv',
+        '-e',
+        'tell application "Terminal"',
+        '-e',
+        'activate',
+        '-e',
+        'do script (item 1 of argv)',
+        '-e',
+        'end tell',
+        '-e',
+        'end run',
+        '--',
+        command,
+      ],
+      { timeout: 5000 },
+      (err) => {
+        if (err) {
+          res.json({
+            ok: true,
+            launched: false,
+            command,
+            message: `未能自动拉起终端，请手动复制执行：${command}`,
+          });
+          return;
+        }
+        res.json({
+          ok: true,
+          launched: true,
+          command,
+          message: `已在 macOS 终端打开：${command}`,
+        });
+      },
+    );
   });
 
   router.post('/agents/test', async (req, res) => {

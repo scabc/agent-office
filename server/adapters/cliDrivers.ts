@@ -41,6 +41,8 @@ export interface CliDriverSpec {
   supportsWorkingDir: boolean;
   supportsSessionResume?: boolean;
   loginHint: string;
+  loginCommand?: string;
+  authEnvKeys?: string[];
   description: string;
   buildInvocation: (ctx: CliInvocationContext) => CliInvocationPlan;
 }
@@ -61,7 +63,9 @@ export const CLI_DRIVERS: CliDriverSpec[] = [
     supportsStreamJson: true,
     supportsWorkingDir: true,
     supportsSessionResume: true,
-    loginHint: '如提示未登录，请在终端执行 claude login 完成授权',
+    loginHint: '如提示未登录，请在终端执行 claude auth login 完成授权',
+    loginCommand: 'claude auth login',
+    authEnvKeys: ['ANTHROPIC_API_KEY'],
     description: 'Anthropic 官方本地 CLI，支持流式 JSON、权限档位切换与工程目录读取',
     buildInvocation: ({ prompt, model, permissionMode, workingDir, streamJson, extraArgs, sessionId, persistSession }) => {
       const args: string[] = ['-p'];
@@ -107,6 +111,8 @@ export const CLI_DRIVERS: CliDriverSpec[] = [
     supportsWorkingDir: true,
     supportsSessionResume: true,
     loginHint: '如提示未登录，请在终端执行 codex login 或配置 OPENAI_API_KEY',
+    loginCommand: 'codex login',
+    authEnvKeys: ['OPENAI_API_KEY'],
     description: 'OpenAI Codex 本地 CLI，支持只读/工作区写入沙盒、仓库目录指定与 JSON 流',
     buildInvocation: ({ prompt, model, permissionMode, workingDir, streamJson, extraArgs, sessionId }) => {
       const sandbox = permissionMode === 'workspace_write' ? 'workspace-write' : 'read-only';
@@ -166,6 +172,8 @@ export const CLI_DRIVERS: CliDriverSpec[] = [
     supportsWorkingDir: true,
     supportsSessionResume: true,
     loginHint: '如提示未认证，请在终端运行 gemini 完成 Google 登录或配置 GEMINI_API_KEY',
+    loginCommand: 'gemini',
+    authEnvKeys: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
     description: 'Google Gemini CLI，支持 stdin 长上下文透传、plan/auto_edit 模式与流式 JSON',
     buildInvocation: ({ prompt, model, permissionMode, streamJson, extraArgs, sessionId }) => {
       const approvalMode = permissionMode === 'workspace_write' ? 'auto_edit' : 'plan';
@@ -194,6 +202,8 @@ export const CLI_DRIVERS: CliDriverSpec[] = [
     supportsWorkingDir: true,
     supportsSessionResume: true,
     loginHint: '请确认 Antigravity 客户端或 agy CLI 已完成本机登录授权',
+    loginCommand: 'agy usage',
+    authEnvKeys: [],
     description: 'Antigravity 官方本地 CLI，支持多模型调度、plan/accept-edits 档位与 stream-json',
     buildInvocation: ({ prompt, model, permissionMode, workingDir, streamJson, extraArgs, sessionId }) => {
       const mode = permissionMode === 'workspace_write' ? 'accept-edits' : 'plan';
@@ -222,7 +232,9 @@ export const CLI_DRIVERS: CliDriverSpec[] = [
     supportsStreamJson: true,
     supportsWorkingDir: true,
     supportsSessionResume: true,
-    loginHint: '如未配置模型认证，请在终端运行 opencode auth',
+    loginHint: '如未配置模型认证，请在终端运行 opencode auth login',
+    loginCommand: 'opencode auth login',
+    authEnvKeys: ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'MINIMAX_API_KEY'],
     description: 'OpenCode 本地编码 Agent CLI，支持 --format json 流与工作区权限控制',
     buildInvocation: ({ prompt, model, permissionMode, streamJson, extraArgs, sessionId }) => {
       const args = ['run'];
@@ -246,6 +258,8 @@ export const CLI_DRIVERS: CliDriverSpec[] = [
     supportsStreamJson: false,
     supportsWorkingDir: true,
     loginHint: '如提示未登录，请在终端执行 kiro-cli login',
+    loginCommand: 'kiro-cli login',
+    authEnvKeys: ['KIRO_API_KEY'],
     description: 'AWS Kiro CLI，支持细粒度 --trust-tools 权限收敛与项目目录上下文',
     buildInvocation: ({ prompt, model, permissionMode, extraArgs }) => {
       const args = ['chat', '--no-interactive'];
@@ -273,6 +287,8 @@ export const CLI_DRIVERS: CliDriverSpec[] = [
     supportsStreamJson: true,
     supportsWorkingDir: true,
     loginHint: '请确认 OpenClaw Gateway 已运行或 shell 已配置对应模型 API Key',
+    loginCommand: 'openclaw models status',
+    authEnvKeys: ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'MINIMAX_API_KEY'],
     description: 'OpenClaw 本地 Agent 命令，支持 --local 嵌入式单轮执行与 JSON 输出',
     buildInvocation: ({ prompt, model, streamJson, extraArgs }) => {
       const args = ['agent', '--local'];
@@ -294,6 +310,8 @@ export const CLI_DRIVERS: CliDriverSpec[] = [
     supportsStreamJson: false,
     supportsWorkingDir: true,
     loginHint: '请在终端运行 qwen 检查账号授权或环境变量',
+    loginCommand: 'qwen',
+    authEnvKeys: ['DASHSCOPE_API_KEY', 'OPENAI_API_KEY'],
     description: '通义千问 Qwen Code CLI，支持代码协作与问答',
     buildInvocation: ({ prompt, model, extraArgs }) => {
       const args = ['-p', prompt];
@@ -312,6 +330,7 @@ export const CLI_DRIVERS: CliDriverSpec[] = [
     supportsStreamJson: false,
     supportsWorkingDir: true,
     loginHint: '请确认 shell 已导出对应模型 API Key（如 OPENAI_API_KEY / ANTHROPIC_API_KEY）',
+    authEnvKeys: ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'DEEPSEEK_API_KEY'],
     description: 'Aider AI 结对编程 CLI，支持 ask 只读模式或工作区代码修改建议',
     buildInvocation: ({ prompt, model, permissionMode, extraArgs }) => {
       const args = ['--message', prompt, '--no-auto-commits', '--yes-always', '--no-pretty'];
@@ -333,6 +352,8 @@ export const CLI_DRIVERS: CliDriverSpec[] = [
     supportsStreamJson: false,
     supportsWorkingDir: false,
     loginHint: '请确认本机已启动 ollama serve 且已拉取目标模型（ollama pull <model>）',
+    loginCommand: 'ollama serve',
+    authEnvKeys: ['OLLAMA_HOST'],
     description: '直接通过 ollama run 本地推理（完全离线零 Key），支持 stdin 长上下文输入',
     buildInvocation: ({ prompt, model, extraArgs }) => {
       const args = ['run', model || 'qwen2.5:7b'];
@@ -355,6 +376,7 @@ export const CLI_DRIVERS: CliDriverSpec[] = [
     supportsStreamJson: true,
     supportsWorkingDir: true,
     loginHint: '请在终端执行 cursor-agent login 完成授权',
+    loginCommand: 'cursor-agent login',
     description: 'Cursor Agent 无头命令行工具',
     buildInvocation: ({ prompt, model, streamJson, extraArgs }) => {
       const args = ['-p'];
@@ -379,6 +401,7 @@ export const CLI_DRIVERS: CliDriverSpec[] = [
     supportsStreamJson: false,
     supportsWorkingDir: true,
     loginHint: '请在终端运行 goose configure 完成 Provider 配置',
+    loginCommand: 'goose configure',
     description: 'Block Goose 本地开源 Agent CLI',
     buildInvocation: ({ prompt, extraArgs }) => ({
       args: withModelAndExtras(['run', '--no-session', '-t', prompt], extraArgs),
@@ -398,6 +421,7 @@ export const CLI_DRIVERS: CliDriverSpec[] = [
     supportsStreamJson: false,
     supportsWorkingDir: true,
     loginHint: '请在终端执行 amp login 完成授权',
+    loginCommand: 'amp login',
     description: 'Sourcegraph Amp CLI（单次执行模式 -x）',
     buildInvocation: ({ prompt, extraArgs }) => ({
       args: withModelAndExtras(['-x'], extraArgs),
@@ -417,6 +441,7 @@ export const CLI_DRIVERS: CliDriverSpec[] = [
     supportsStreamJson: false,
     supportsWorkingDir: true,
     loginHint: '请在终端执行 copilot login 完成 GitHub 授权',
+    loginCommand: 'copilot login',
     description: 'GitHub Copilot 独立本地 CLI',
     buildInvocation: ({ prompt, extraArgs }) => ({
       args: withModelAndExtras(['-p', prompt, '--silent'], extraArgs),
@@ -436,6 +461,8 @@ export const CLI_DRIVERS: CliDriverSpec[] = [
     supportsStreamJson: false,
     supportsWorkingDir: false,
     loginHint: '请先运行 llm keys set openai 等配置模型密钥或安装对应插件',
+    loginCommand: 'llm keys set openai',
+    authEnvKeys: ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY'],
     description: '通用命令行 LLM 工具，支持数十种插件模型直连 stdin',
     buildInvocation: ({ prompt, model, extraArgs }) => {
       const args = model ? ['-m', model] : [];

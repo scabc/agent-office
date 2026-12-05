@@ -8,8 +8,11 @@ import type {
   ModelTier,
   ProviderKeyInfo,
 } from '@shared/types';
+import { api } from '../api/client';
 import {
   CheckIcon,
+  CopyIcon,
+  KeyIcon,
   RefreshIcon,
   SearchIcon,
   SpinnerIcon,
@@ -51,6 +54,39 @@ export const TIER_META: Record<ModelTier, { label: string; cls: string }> = {
   free: { label: '免费', cls: 'bg-teal-50 text-teal-700 border-teal-200/80' },
   local: { label: '本地', cls: 'bg-slate-100 text-slate-700 border-slate-200' },
 };
+
+export function getCliAuthBadge(cli?: DiscoveredCli): { label: string; cls: string } {
+  if (!cli || !cli.installed) {
+    return { label: '未安装', cls: 'bg-gray-100 text-gray-500 border border-gray-200/70' };
+  }
+  switch (cli.authStatus) {
+    case 'authenticated':
+      return {
+        label: cli.id === 'ollama' ? '服务运行中' : '已登录',
+        cls: 'bg-emerald-50 text-emerald-700 border border-emerald-200/80',
+      };
+    case 'partial':
+      return {
+        label: '部分鉴权',
+        cls: 'bg-amber-50 text-amber-800 border border-amber-200/80',
+      };
+    case 'unauthenticated':
+      return {
+        label: '未登录',
+        cls: 'bg-amber-50 text-amber-800 border border-amber-200/80',
+      };
+    case 'offline':
+      return {
+        label: '未启动',
+        cls: 'bg-rose-50 text-rose-700 border border-rose-200/80',
+      };
+    default:
+      return {
+        label: '已安装',
+        cls: 'bg-emerald-50 text-emerald-700 border border-emerald-200/70',
+      };
+  }
+}
 
 export interface ApiProviderCardSpec {
   id: string;
@@ -353,6 +389,7 @@ export const VisualCliGallery: React.FC<{
           {visibleClis.map((cli) => {
             const brand = CLI_BRAND_MAP[cli.id] || CLI_BRAND_MAP.custom;
             const active = selectedPreset === cli.id;
+            const authBadge = getCliAuthBadge(cli);
             return (
               <button
                 key={cli.id}
@@ -381,14 +418,8 @@ export const VisualCliGallery: React.FC<{
                           <CheckIcon size={10} active />
                         </span>
                       ) : (
-                        <span
-                          className={`text-[9.5px] px-1.5 py-0.5 rounded-full shrink-0 ${
-                            cli.installed
-                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/70'
-                              : 'bg-gray-100 text-gray-500'
-                          }`}
-                        >
-                          {cli.installed ? '已安装' : '未安装'}
+                        <span className={`text-[9.5px] px-1.5 py-0.5 rounded-full shrink-0 ${authBadge.cls}`}>
+                          {authBadge.label}
                         </span>
                       )}
                     </div>
@@ -396,6 +427,11 @@ export const VisualCliGallery: React.FC<{
                       <span className="text-[10px] font-mono text-gray-500 truncate">
                         {cli.version ? cli.version.split(/\s+/)[0] : cli.command}
                       </span>
+                      {active && cli.installed && (
+                        <span className={`text-[9px] px-1.5 py-0.2 rounded-full shrink-0 ${authBadge.cls}`}>
+                          {authBadge.label}
+                        </span>
+                      )}
                     </div>
                     <div className="flex flex-wrap gap-1 mt-1.5">
                       {cli.supportsStreamJson && (
@@ -452,6 +488,160 @@ export const VisualCliGallery: React.FC<{
               </div>
             </div>
           </button>
+        </div>
+      )}
+    </div>
+  );
+});
+
+export const CliAuthActionBanner: React.FC<{
+  cli: DiscoveredCli;
+  refreshing: boolean;
+  onRefreshAuth: () => void;
+}> = React.memo(({ cli, refreshing, onRefreshAuth }) => {
+  const [launching, setLaunching] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    setFeedback(null);
+    setCopied(false);
+  }, [cli.id]);
+
+  const badge = getCliAuthBadge(cli);
+  const needsAttention =
+    cli.authStatus === 'unauthenticated' ||
+    cli.authStatus === 'offline' ||
+    cli.authStatus === 'partial' ||
+    cli.authStatus === 'unknown';
+
+  const handleLaunchLogin = async () => {
+    if (!cli.loginCommand || launching) return;
+    setLaunching(true);
+    setFeedback(null);
+    try {
+      const res = await api.launchCliAuth(cli.id);
+      if (!res.launched && navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(res.command);
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1800);
+      }
+      setFeedback(res.message);
+    } catch (err) {
+      setFeedback((err as Error).message);
+    } finally {
+      setLaunching(false);
+    }
+  };
+
+  const handleCopyCommand = () => {
+    if (!cli.loginCommand) return;
+    void navigator.clipboard?.writeText(cli.loginCommand).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    });
+  };
+
+  const primaryActionLabel =
+    cli.id === 'ollama'
+      ? '启动 Ollama 服务'
+      : cli.authStatus === 'authenticated'
+        ? '在终端查状态 / 重登'
+        : '在终端打开登录';
+
+  return (
+    <div
+      data-testid="cli-auth-banner"
+      className={`rounded-xl border px-3 py-2.5 space-y-2 ${
+        cli.authStatus === 'authenticated'
+          ? 'bg-emerald-50/45 border-emerald-200/80'
+          : cli.authStatus === 'offline'
+            ? 'bg-rose-50/55 border-rose-200/80'
+            : 'bg-amber-50/60 border-amber-200/85'
+      }`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-start gap-2 min-w-0 flex-1">
+          <span className="mt-0.5 shrink-0">
+            {cli.authStatus === 'authenticated' ? (
+              <CheckIcon size={14} className="text-emerald-600" active />
+            ) : needsAttention ? (
+              <WarningIcon size={14} className="text-amber-600" />
+            ) : (
+              <KeyIcon size={14} className="text-gray-600" />
+            )}
+          </span>
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-[11.5px] font-semibold text-gray-900">本地 CLI 认证</span>
+              <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-medium ${badge.cls}`}>
+                {badge.label}
+              </span>
+              {cli.authDetail && (
+                <span className="text-[11px] text-gray-700 truncate">{cli.authDetail}</span>
+              )}
+            </div>
+            {(cli.authEnvKeys?.length || cli.loginCommand) && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-gray-600">
+                {cli.loginCommand && (
+                  <code className="px-1.5 py-0.5 rounded bg-white/90 border border-black/10 font-mono text-gray-800">
+                    {cli.loginCommand}
+                  </code>
+                )}
+                {cli.authEnvKeys?.map((envKey) => (
+                  <span
+                    key={envKey}
+                    className="px-1.5 py-0.5 rounded bg-white/80 border border-black/10 font-mono text-gray-600"
+                  >
+                    {envKey}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          {cli.loginCommand && (
+            <>
+              <button
+                type="button"
+                disabled={launching}
+                onClick={() => void handleLaunchLogin()}
+                className={`ao-btn !h-7 px-2.5 text-[11px] ${
+                  cli.authStatus === 'authenticated'
+                    ? 'ao-btn-ghost'
+                    : 'bg-gray-900 hover:bg-gray-800 text-white border border-gray-900'
+                }`}
+              >
+                {launching ? <SpinnerIcon size={11} /> : <TerminalIcon size={11} />}
+                <span>{primaryActionLabel}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleCopyCommand}
+                className="ao-btn ao-btn-ghost !h-7 px-2 text-[11px]"
+              >
+                {copied ? <CheckIcon size={11} className="text-emerald-600" /> : <CopyIcon size={11} />}
+                <span>{copied ? '已复制' : '复制命令'}</span>
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            disabled={refreshing}
+            onClick={onRefreshAuth}
+            className="ao-btn ao-btn-ghost !h-7 px-2 text-[11px]"
+          >
+            <RefreshIcon size={11} className={refreshing ? 'animate-spin' : ''} />
+            <span>刷新认证</span>
+          </button>
+        </div>
+      </div>
+
+      {feedback && (
+        <div className="text-[10.5px] text-indigo-800 bg-white/80 border border-indigo-200/70 rounded-lg px-2.5 py-1">
+          {feedback}
         </div>
       )}
     </div>

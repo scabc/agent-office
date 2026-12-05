@@ -283,6 +283,8 @@ export interface ApprovalRequest {
   created_at: string;
 }
 
+export type CliAuthStatus = 'authenticated' | 'partial' | 'unauthenticated' | 'offline' | 'unknown';
+
 export interface DiscoveredCli {
   id: CliPresetId;
   name: string;
@@ -298,6 +300,10 @@ export interface DiscoveredCli {
   supportsWorkingDir?: boolean;
   supportsSessionResume?: boolean;
   loginHint?: string;
+  loginCommand?: string;
+  authEnvKeys?: string[];
+  authStatus?: CliAuthStatus;
+  authDetail?: string;
   description: string;
   models?: string[];
 }

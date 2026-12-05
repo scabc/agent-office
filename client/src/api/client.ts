@@ -83,6 +83,14 @@ export const api = {
     request<CliModelsResponse>(
       `/api/adapters/models?preset=${encodeURIComponent(preset)}${refresh ? '&refresh=1' : ''}`,
     ),
+  launchCliAuth: (preset: string) =>
+    request<{ ok: boolean; launched: boolean; command: string; message: string }>(
+      '/api/adapters/auth/launch',
+      {
+        method: 'POST',
+        body: JSON.stringify({ preset }),
+      },
+    ),
 
   // Settings & Provider Secrets
   getSettings: () => request<{ settings: OfficeSettings }>('/api/settings'),

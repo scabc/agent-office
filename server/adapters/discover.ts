@@ -2,8 +2,8 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { DiscoveredCli } from '../../shared/types.ts';
-import { CLI_DRIVERS } from './cliDrivers.ts';
+import type { CliAuthStatus, DiscoveredCli } from '../../shared/types.ts';
+import { CLI_DRIVERS, type CliDriverSpec } from './cliDrivers.ts';
 
 function isExecutableFile(filePath: string): boolean {
   try {
@@ -100,19 +100,200 @@ export function findCliExecutable(cmd: string, overridePath?: string): string | 
   return null;
 }
 
-async function probeOllamaModels(): Promise<string[]> {
+async function probeOllamaStatus(): Promise<{ reachable: boolean; models: string[] }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 800);
   try {
     const res = await fetch('http://127.0.0.1:11434/api/tags', { signal: controller.signal });
-    if (!res.ok) return [];
+    if (!res.ok) return { reachable: false, models: [] };
     const data = (await res.json()) as { models?: { name: string }[] };
-    return (data.models || []).map((m) => m.name);
+    return { reachable: true, models: (data.models || []).map((m) => m.name) };
   } catch {
-    return [];
+    return { reachable: false, models: [] };
   } finally {
     clearTimeout(timer);
   }
+}
+
+export function parseClaudeAuthStatus(
+  raw: string,
+  envHasKey: boolean,
+): { authStatus: CliAuthStatus; authDetail: string } {
+  const trimmed = raw.trim();
+  if (trimmed) {
+    try {
+      const parsed = JSON.parse(trimmed) as { loggedIn?: unknown; authMethod?: unknown };
+      if (parsed.loggedIn === true) {
+        const method =
+          parsed.authMethod === 'oauth_token'
+            ? 'OAuth'
+            : typeof parsed.authMethod === 'string' && parsed.authMethod
+              ? parsed.authMethod
+              : '账号';
+        return { authStatus: 'authenticated', authDetail: `已登录 · ${method}` };
+      }
+    } catch {
+      if (/logged in/i.test(trimmed)) {
+        return { authStatus: 'authenticated', authDetail: '已登录' };
+      }
+    }
+  }
+  if (envHasKey) {
+    return { authStatus: 'authenticated', authDetail: '已配置 ANTHROPIC_API_KEY' };
+  }
+  return { authStatus: 'unauthenticated', authDetail: '未登录，请执行 claude auth login' };
+}
+
+export function parseCodexAuthStatus(
+  raw: string,
+  envHasKey: boolean,
+): { authStatus: CliAuthStatus; authDetail: string } {
+  const cleaned = stripAnsi(raw).trim();
+  if (!/\bnot logged in\b|\blogged out\b|\bunauthenticated\b/i.test(cleaned)) {
+    const loggedMatch = cleaned.match(/logged in(?:\s+using\s+([^\r\n]+))?/i);
+    if (loggedMatch) {
+      const via = loggedMatch[1]?.trim();
+      return {
+        authStatus: 'authenticated',
+        authDetail: via ? `已登录 · ${via.slice(0, 32)}` : '已登录',
+      };
+    }
+  }
+  if (envHasKey) {
+    return { authStatus: 'authenticated', authDetail: '已配置 OPENAI_API_KEY' };
+  }
+  return { authStatus: 'unauthenticated', authDetail: '未登录，请执行 codex login' };
+}
+
+export function parseOpencodeAuthList(
+  raw: string,
+  envKeysSet: string[],
+): { authStatus: CliAuthStatus; authDetail: string } {
+  const cleaned = stripAnsi(raw).trim();
+  if (/\b(stored|environment|oauth|api)\b/i.test(cleaned)) {
+    return { authStatus: 'authenticated', authDetail: '已登录 · 本机凭证/环境变量' };
+  }
+  if (envKeysSet.length > 0) {
+    return { authStatus: 'authenticated', authDetail: `已配置 ${envKeysSet[0]}` };
+  }
+  return { authStatus: 'unauthenticated', authDetail: '未配置凭证，请执行 opencode auth login' };
+}
+
+export function parseKiroWhoami(
+  raw: string,
+  ok: boolean,
+  envHasKey: boolean,
+): { authStatus: CliAuthStatus; authDetail: string } {
+  const cleaned = stripAnsi(raw).trim();
+  if (ok && cleaned && !/not logged in/i.test(cleaned)) {
+    return { authStatus: 'authenticated', authDetail: `已登录 · ${cleaned.slice(0, 48)}` };
+  }
+  if (envHasKey) {
+    return { authStatus: 'authenticated', authDetail: '已配置 KIRO_API_KEY' };
+  }
+  return { authStatus: 'unauthenticated', authDetail: '未登录，请执行 kiro-cli login' };
+}
+
+const authCache = new Map<
+  string,
+  { authStatus: CliAuthStatus; authDetail: string; ts: number }
+>();
+const AUTH_CACHE_TTL_MS = 30_000;
+
+function runAuthCmd(
+  binaryPath: string,
+  args: string[],
+  timeoutMs = 1800,
+): Promise<{ stdout: string; stderr: string; ok: boolean }> {
+  return new Promise((resolve) => {
+    execFile(
+      binaryPath,
+      args,
+      {
+        timeout: timeoutMs,
+        maxBuffer: 128 * 1024,
+        env: { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0' },
+      },
+      (err, stdout, stderr) => {
+        resolve({
+          stdout: String(stdout || ''),
+          stderr: String(stderr || ''),
+          ok: !err,
+        });
+      },
+    );
+  });
+}
+
+function getSetEnvKeys(keys?: string[]): string[] {
+  if (!keys || keys.length === 0) return [];
+  return keys.filter((k) => Boolean(process.env[k]?.trim()));
+}
+
+async function probeCliAuthStatus(
+  driver: CliDriverSpec,
+  binaryPath: string,
+  forceRefresh = false,
+): Promise<{ authStatus: CliAuthStatus; authDetail: string }> {
+  const cacheKey = `${driver.id}:${binaryPath}`;
+  if (!forceRefresh) {
+    const cached = authCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < AUTH_CACHE_TTL_MS) {
+      return { authStatus: cached.authStatus, authDetail: cached.authDetail };
+    }
+  }
+
+  const setEnvKeys = getSetEnvKeys(driver.authEnvKeys);
+  const home = os.homedir();
+  let res: { authStatus: CliAuthStatus; authDetail: string };
+
+  if (driver.id === 'claude') {
+    const r = await runAuthCmd(binaryPath, ['auth', 'status']);
+    res = parseClaudeAuthStatus(`${r.stdout}\n${r.stderr}`, setEnvKeys.includes('ANTHROPIC_API_KEY'));
+  } else if (driver.id === 'codex') {
+    const r = await runAuthCmd(binaryPath, ['login', 'status']);
+    res = parseCodexAuthStatus(`${r.stdout}\n${r.stderr}`, setEnvKeys.includes('OPENAI_API_KEY'));
+  } else if (driver.id === 'gemini') {
+    const hasOAuthFile =
+      fs.existsSync(path.join(home, '.gemini', 'oauth_creds.json')) ||
+      fs.existsSync(path.join(home, '.gemini', 'google_accounts.json'));
+    if (setEnvKeys.length > 0) {
+      res = { authStatus: 'authenticated', authDetail: `已配置 ${setEnvKeys[0]}` };
+    } else if (hasOAuthFile) {
+      res = { authStatus: 'authenticated', authDetail: '已登录 · Google OAuth' };
+    } else {
+      res = { authStatus: 'unauthenticated', authDetail: '未登录，请运行 gemini 完成登录' };
+    }
+  } else if (driver.id === 'agy') {
+    const hasAgyData = fs.existsSync(path.join(home, '.gemini', 'antigravity'));
+    res = hasAgyData
+      ? { authStatus: 'authenticated', authDetail: '复用本机 Antigravity 登录态' }
+      : { authStatus: 'unknown', authDetail: '需确认 Antigravity 客户端登录态' };
+  } else if (driver.id === 'opencode') {
+    const r = await runAuthCmd(binaryPath, ['auth', 'list']);
+    res = parseOpencodeAuthList(`${r.stdout}\n${r.stderr}`, setEnvKeys);
+  } else if (driver.id === 'kiro') {
+    const r = await runAuthCmd(binaryPath, ['whoami']);
+    res = parseKiroWhoami(`${r.stdout}\n${r.stderr}`, r.ok, setEnvKeys.includes('KIRO_API_KEY'));
+  } else if (driver.id === 'openclaw') {
+    if (setEnvKeys.includes('OPENAI_API_KEY')) {
+      res = { authStatus: 'authenticated', authDetail: '已配置 OPENAI_API_KEY' };
+    } else if (setEnvKeys.length > 0) {
+      res = {
+        authStatus: 'partial',
+        authDetail: `已配置 ${setEnvKeys[0]}，默认 openai/gpt-5.5 未鉴权`,
+      };
+    } else {
+      res = { authStatus: 'unauthenticated', authDetail: '未检测到鉴权，请配置服务商 Key' };
+    }
+  } else if (setEnvKeys.length > 0) {
+    res = { authStatus: 'authenticated', authDetail: `已配置 ${setEnvKeys[0]}` };
+  } else {
+    res = { authStatus: 'unknown', authDetail: '需在终端完成登录或配置 API Key' };
+  }
+
+  authCache.set(cacheKey, { ...res, ts: Date.now() });
+  return res;
 }
 
 const versionCache = new Map<string, { version: string | null; ts: number }>();
@@ -185,6 +366,8 @@ export function discoverLocalClisSync(
       }
     }
 
+    const cachedAuth = binaryPath ? authCache.get(`${driver.id}:${binaryPath}`) : undefined;
+
     return {
       id: driver.id,
       name: driver.name,
@@ -200,6 +383,9 @@ export function discoverLocalClisSync(
       supportsWorkingDir: driver.supportsWorkingDir,
       supportsSessionResume: Boolean(driver.supportsSessionResume),
       loginHint: driver.loginHint,
+      loginCommand: driver.loginCommand,
+      authEnvKeys: driver.authEnvKeys,
+      ...(cachedAuth ? { authStatus: cachedAuth.authStatus, authDetail: cachedAuth.authDetail } : {}),
       description: driver.description,
       ...(driver.id === 'ollama' ? { models: [] } : {}),
     };
@@ -211,30 +397,47 @@ export async function discoverLocalClis(
   opts?: { forceRefresh?: boolean; probeVersions?: boolean },
 ): Promise<DiscoveredCli[]> {
   const list = discoverLocalClisSync(overrides);
+  const driverMap = new Map(CLI_DRIVERS.map((d) => [d.id, d]));
   const probeTasks: Promise<void>[] = [];
 
   const ollama = list.find((c) => c.id === 'ollama');
   if (ollama?.installed) {
     probeTasks.push(
-      probeOllamaModels().then((ollamaModels) => {
+      probeOllamaStatus().then(({ reachable, models: ollamaModels }) => {
         ollama.models = ollamaModels;
-        if (ollamaModels.length > 0) {
-          ollama.suggestedModels = ollamaModels;
-          ollama.description = `检测到本地运行中的模型：${ollamaModels.join(', ')}`;
+        if (reachable) {
+          ollama.authStatus = 'authenticated';
+          ollama.authDetail = `本地服务运行中 · ${ollamaModels.length} 个模型`;
+          if (ollamaModels.length > 0) {
+            ollama.suggestedModels = ollamaModels;
+            ollama.description = `检测到本地运行中的模型：${ollamaModels.join(', ')}`;
+          }
+        } else {
+          ollama.authStatus = 'offline';
+          ollama.authDetail = '本地服务未启动，请执行 ollama serve';
         }
       }),
     );
   }
 
-  if (opts?.probeVersions !== false) {
-    for (const item of list) {
-      if (item.installed && item.binaryPath) {
-        probeTasks.push(
-          probeCliVersion(item.binaryPath, { forceRefresh: opts?.forceRefresh }).then((ver) => {
-            item.version = ver;
-          }),
-        );
-      }
+  for (const item of list) {
+    if (!item.installed || !item.binaryPath) continue;
+    const bin = item.binaryPath;
+    if (opts?.probeVersions !== false) {
+      probeTasks.push(
+        probeCliVersion(bin, { forceRefresh: opts?.forceRefresh }).then((ver) => {
+          item.version = ver;
+        }),
+      );
+    }
+    const driver = driverMap.get(item.id as CliDriverSpec['id']);
+    if (driver && driver.id !== 'ollama') {
+      probeTasks.push(
+        probeCliAuthStatus(driver, bin, Boolean(opts?.forceRefresh)).then((auth) => {
+          item.authStatus = auth.authStatus;
+          item.authDetail = auth.authDetail;
+        }),
+      );
     }
   }
 
