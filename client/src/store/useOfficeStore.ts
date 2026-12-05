@@ -88,6 +88,7 @@ interface OfficeState {
   authStatus: AuthStatus;
   discoveredClis: DiscoveredCli[];
   streamingBuffers: Record<string, StreamingBuffer>;
+  agentLiveAction: Record<string, string>;
 
   // Reorganised 4-Zone UI state
   activeZone: PrimaryZone;
@@ -184,6 +185,7 @@ export const useOfficeStore = create<OfficeState>((set, get) => ({
   authStatus: { passwordEnabled: false, authenticated: true },
   discoveredClis: [],
   streamingBuffers: {},
+  agentLiveAction: {},
 
   activeZone: 'collab',
   viewMode: 'split',
@@ -297,7 +299,7 @@ export const useOfficeStore = create<OfficeState>((set, get) => ({
       };
 
       ws.onclose = () => {
-        set({ connected: false, streamingBuffers: {} });
+        set({ connected: false, streamingBuffers: {}, agentLiveAction: {} });
         wsInstance = null;
         const auth = get().authStatus;
         if (auth.passwordEnabled && !auth.authenticated) return;
@@ -356,6 +358,7 @@ export const useOfficeStore = create<OfficeState>((set, get) => ({
       approvals: snap.approvals,
       settings: snap.settings || state.settings,
       streamingBuffers: {},
+      agentLiveAction: {},
     }));
   },
 
@@ -543,6 +546,12 @@ export const useOfficeStore = create<OfficeState>((set, get) => ({
             idx >= 0
               ? prevSteps.map((st, i) => (i === idx ? ev.payload.step : st))
               : [...prevSteps, ev.payload.step];
+          const actionLabel = ev.payload.step.title;
+          const prevAction = s.agentLiveAction[ev.payload.agentId];
+          const nextLiveAction =
+            actionLabel && actionLabel !== prevAction
+              ? { ...s.agentLiveAction, [ev.payload.agentId]: actionLabel }
+              : s.agentLiveAction;
           return {
             streamingBuffers: {
               ...s.streamingBuffers,
@@ -555,15 +564,25 @@ export const useOfficeStore = create<OfficeState>((set, get) => ({
                 traceSteps: nextSteps,
               },
             },
+            agentLiveAction: nextLiveAction,
           };
         });
         break;
       case 'message:stream_done':
         set((s) => {
-          if (!(ev.payload.tempId in s.streamingBuffers)) return s;
+          const finished = s.streamingBuffers[ev.payload.tempId];
+          if (!finished) return s;
           const copy = { ...s.streamingBuffers };
           delete copy[ev.payload.tempId];
-          return { streamingBuffers: copy };
+          const stillActiveForAgent = Object.values(copy).some(
+            (sb) => sb.agentId === finished.agentId,
+          );
+          let nextLiveAction = s.agentLiveAction;
+          if (!stillActiveForAgent && finished.agentId in s.agentLiveAction) {
+            nextLiveAction = { ...s.agentLiveAction };
+            delete nextLiveAction[finished.agentId];
+          }
+          return { streamingBuffers: copy, agentLiveAction: nextLiveAction };
         });
         break;
       case 'discussion:created':

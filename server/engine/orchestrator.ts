@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
-import type { AgentPublic, AttachmentRef, Department, Discussion, Message, Room, TaskItem } from '../../shared/types.ts';
+import type { AgentPublic, AttachmentRef, CliDiagnosticMeta, Department, Discussion, Message, Room, TaskItem } from '../../shared/types.ts';
 import { getAdapter } from '../adapters/index.ts';
+import { CliExecutionError } from '../adapters/localCli.ts';
 import type { AgentInternal, OfficeRepo } from '../db/repo.ts';
 import { BrainEngine } from './brain.ts';
 import type { OfficeHub } from './hub.ts';
@@ -913,6 +914,7 @@ export class Orchestrator {
             let resultText = '';
             let aborted = false;
             let turnResult;
+            let turnCliDiagnostic: CliDiagnosticMeta | undefined;
             try {
               this.setAndBroadcastStatus(freshAgent.id, 'working');
               turnResult = await adapter.runTurn({
@@ -967,6 +969,9 @@ export class Orchestrator {
                 this.hub.broadcast({ type: 'message:stream_done', payload: { tempId } });
                 this.restoreStatus(freshAgent.id);
                 return;
+              }
+              if (err instanceof CliExecutionError) {
+                turnCliDiagnostic = err.diagnostic;
               }
               resultText = deadlineExpired
                 ? '（执行出错：Agent 响应超过 120 秒上限，已自动中止本轮执行）'
@@ -1046,6 +1051,7 @@ export class Orchestrator {
                 ...(typeof turnResult.durationMs === 'number'
                   ? { durationMs: turnResult.durationMs }
                   : {}),
+                ...(turnCliDiagnostic ? { cliDiagnostic: turnCliDiagnostic } : {}),
               },
             });
             this.hub.broadcast({ type: 'message:created', payload: savedMessage });

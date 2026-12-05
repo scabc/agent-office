@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AdapterType,
   CliModelOption,
@@ -73,14 +73,14 @@ export const API_PROVIDER_CARDS: ApiProviderCardSpec[] = [
     brandCls: 'bg-emerald-50 text-emerald-800 border-emerald-200/80',
     adapterType: 'openai_compat',
     baseUrl: 'https://api.openai.com/v1',
-    defaultModel: 'gpt-4o-mini',
+    defaultModel: 'gpt-6.2-sol',
     requiresKey: true,
     subtitle: 'Responses / Chat API',
     models: [
-      { id: 'gpt-6.2-astra', label: 'GPT-6.2 Astra', provider: 'OpenAI', tier: 'flagship', contextWindow: '256K', description: '高阶推理与规划主力', source: 'catalog' },
-      { id: 'gpt-4o', label: 'GPT-4o', provider: 'OpenAI', tier: 'balanced', contextWindow: '128K', description: '多模态综合表现均衡', source: 'catalog' },
-      { id: 'gpt-4o-mini', label: 'GPT-4o Mini', provider: 'OpenAI', tier: 'fast', contextWindow: '128K', description: '轻量高频群聊默认', isDefault: true, source: 'catalog' },
-      { id: 'o3-mini', label: 'OpenAI o3-mini', provider: 'OpenAI', tier: 'reasoning', contextWindow: '200K', description: '代码与数学深度推理', source: 'catalog' },
+      { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol', provider: 'OpenAI', tier: 'flagship', contextWindow: '500K', description: '当前主力高速全能工程模型', isDefault: true, source: 'catalog' },
+      { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', provider: 'OpenAI', tier: 'flagship', contextWindow: '272K', description: '高阶复杂规划与代码旗舰', source: 'catalog' },
+      { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', provider: 'OpenAI', tier: 'balanced', contextWindow: '500K', description: '均衡视觉与任务执行', source: 'catalog' },
+      { id: 'gpt-6-luna', label: 'GPT-6-Luna', provider: 'OpenAI', tier: 'fast', contextWindow: '272K', description: '轻量高频群聊低延迟', source: 'catalog' },
     ],
   },
   {
@@ -90,13 +90,14 @@ export const API_PROVIDER_CARDS: ApiProviderCardSpec[] = [
     brandCls: 'bg-amber-50 text-amber-800 border-amber-200/80',
     adapterType: 'anthropic',
     baseUrl: 'https://api.anthropic.com',
-    defaultModel: 'claude-sonnet-4-20250514',
+    defaultModel: 'claude-sonnet-5-5',
     requiresKey: true,
     subtitle: 'Messages API',
     models: [
-      { id: 'claude-opus-4-1-20250805', label: 'Claude Opus 4.1', provider: 'Anthropic', tier: 'flagship', contextWindow: '200K', description: '旗舰架构设计能力', source: 'catalog' },
-      { id: 'claude-sonnet-4-20250514', label: 'Claude Sonnet 4', provider: 'Anthropic', tier: 'balanced', contextWindow: '200K', description: '编码与文档创作首选', isDefault: true, source: 'catalog' },
-      { id: 'claude-3-5-haiku-latest', label: 'Claude 3.5 Haiku', provider: 'Anthropic', tier: 'fast', contextWindow: '200K', description: '低成本快速响应', source: 'catalog' },
+      { id: 'claude-fable-5-2', label: 'Claude Fable 5.2', provider: 'Anthropic', tier: 'flagship', contextWindow: '1M', description: '超长深度思考与架构设计旗舰', source: 'catalog' },
+      { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', provider: 'Anthropic', tier: 'flagship', contextWindow: '1M', description: '疑难重构与严谨代码审查', source: 'catalog' },
+      { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', provider: 'Anthropic', tier: 'balanced', contextWindow: '1M', description: '编码与团队协作首选', isDefault: true, source: 'catalog' },
+      { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', provider: 'Anthropic', tier: 'fast', contextWindow: '1M', description: '极速低耗时轻量响应', source: 'catalog' },
     ],
   },
   {
@@ -110,9 +111,10 @@ export const API_PROVIDER_CARDS: ApiProviderCardSpec[] = [
     requiresKey: true,
     subtitle: 'Gemini Developer API',
     models: [
-      { id: 'gemini-4-neon', label: 'Gemini 4 Neon', provider: 'Google', tier: 'flagship', contextWindow: '1M', description: '百万上下文旗舰模型', source: 'catalog' },
+      { id: 'gemini-4-neon', label: 'Gemini 4 Neon', provider: 'Google', tier: 'flagship', contextWindow: '1M', description: '百万上下文强推理旗舰', source: 'catalog' },
+      { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon', provider: 'Google', tier: 'balanced', contextWindow: '1M', description: '通用开发与文档均衡', source: 'catalog' },
       { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', provider: 'Google', tier: 'fast', contextWindow: '1M', description: '高速低延迟主力', isDefault: true, source: 'catalog' },
-      { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', provider: 'Google', tier: 'balanced', contextWindow: '1M', description: '稳定通用长上下文', source: 'catalog' },
+      { id: 'gemini-3.5-flash', label: 'Gemini 3.5 Flash', provider: 'Google', tier: 'fast', contextWindow: '1M', description: '高性价比快速响应', source: 'catalog' },
     ],
   },
   {
@@ -122,12 +124,13 @@ export const API_PROVIDER_CARDS: ApiProviderCardSpec[] = [
     brandCls: 'bg-blue-50 text-blue-800 border-blue-200/80',
     adapterType: 'openai_compat',
     baseUrl: 'https://api.deepseek.com/v1',
-    defaultModel: 'deepseek-chat',
+    defaultModel: 'deepseek-v4.1-flash',
     requiresKey: true,
     subtitle: 'OpenAI 兼容协议',
     models: [
-      { id: 'deepseek-chat', label: 'DeepSeek V3 Chat', provider: 'DeepSeek', tier: 'balanced', contextWindow: '64K', description: '中文与代码高性价比', isDefault: true, source: 'catalog' },
-      { id: 'deepseek-reasoner', label: 'DeepSeek R1', provider: 'DeepSeek', tier: 'reasoning', contextWindow: '64K', description: '深度思维链推理', source: 'catalog' },
+      { id: 'deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash', provider: 'DeepSeek', tier: 'fast', contextWindow: '128K', description: '新一代高速编码与问答主力', isDefault: true, source: 'catalog' },
+      { id: 'deepseek-chat', label: 'DeepSeek Chat', provider: 'DeepSeek', tier: 'balanced', contextWindow: '128K', description: '中文与日常协作高性价比', source: 'catalog' },
+      { id: 'deepseek-reasoner', label: 'DeepSeek Reasoner', provider: 'DeepSeek', tier: 'reasoning', contextWindow: '128K', description: '深度思维链推理', source: 'catalog' },
     ],
   },
   {
@@ -137,14 +140,15 @@ export const API_PROVIDER_CARDS: ApiProviderCardSpec[] = [
     brandCls: 'bg-purple-50 text-purple-800 border-purple-200/80',
     adapterType: 'openai_compat',
     baseUrl: 'https://openrouter.ai/api/v1',
-    defaultModel: 'openai/gpt-4o-mini',
+    defaultModel: 'anthropic/claude-sonnet-5-5',
     requiresKey: true,
     subtitle: '多模型统一聚合网关',
     models: [
-      { id: 'anthropic/claude-sonnet-4', label: 'Claude Sonnet 4', provider: 'Anthropic', tier: 'balanced', contextWindow: '200K', source: 'catalog' },
-      { id: 'openai/gpt-4o-mini', label: 'GPT-4o Mini', provider: 'OpenAI', tier: 'fast', contextWindow: '128K', isDefault: true, source: 'catalog' },
-      { id: 'google/gemini-2.5-pro', label: 'Gemini 2.5 Pro', provider: 'Google', tier: 'flagship', contextWindow: '1M', source: 'catalog' },
-      { id: 'deepseek/deepseek-r1', label: 'DeepSeek R1', provider: 'DeepSeek', tier: 'reasoning', contextWindow: '64K', source: 'catalog' },
+      { id: 'anthropic/claude-sonnet-5-5', label: 'Claude Sonnet 5.5', provider: 'Anthropic', tier: 'balanced', contextWindow: '1M', isDefault: true, source: 'catalog' },
+      { id: 'anthropic/claude-opus-5-5', label: 'Claude Opus 5.5', provider: 'Anthropic', tier: 'flagship', contextWindow: '1M', source: 'catalog' },
+      { id: 'openai/gpt-6.2-sol', label: 'GPT-6.2 Sol', provider: 'OpenAI', tier: 'flagship', contextWindow: '500K', source: 'catalog' },
+      { id: 'google/gemini-4-neon', label: 'Gemini 4 Neon', provider: 'Google', tier: 'flagship', contextWindow: '1M', source: 'catalog' },
+      { id: 'deepseek/deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash', provider: 'DeepSeek', tier: 'fast', contextWindow: '128K', source: 'catalog' },
     ],
   },
   {
@@ -154,12 +158,12 @@ export const API_PROVIDER_CARDS: ApiProviderCardSpec[] = [
     brandCls: 'bg-slate-100 text-slate-800 border-slate-300/80',
     adapterType: 'openai_compat',
     baseUrl: 'http://127.0.0.1:11434/v1',
-    defaultModel: 'qwen2.5:7b',
+    defaultModel: 'qwen3:8b',
     requiresKey: false,
     subtitle: '本机 11434 兼容服务',
     models: [
-      { id: 'qwen2.5:7b', label: 'Qwen 2.5 (7B)', provider: 'Ollama', tier: 'local', description: '本地离线免 Key', isDefault: true, source: 'catalog' },
-      { id: 'llama3.2', label: 'Llama 3.2', provider: 'Ollama', tier: 'local', source: 'catalog' },
+      { id: 'qwen3:8b', label: 'Qwen 3 (8B)', provider: 'Ollama', tier: 'local', description: '本地离线最新主力推荐', isDefault: true, source: 'catalog' },
+      { id: 'llama3.3', label: 'Llama 3.3', provider: 'Ollama', tier: 'local', source: 'catalog' },
       { id: 'deepseek-r1:8b', label: 'DeepSeek R1 (8B)', provider: 'Ollama', tier: 'local', source: 'catalog' },
     ],
   },
@@ -235,7 +239,7 @@ export const StudioKernelSummaryBanner: React.FC<{
             <span className="text-xs font-semibold text-gray-900">{kernelLabel}</span>
             {kind === 'local_cli' && cliInfo?.version && (
               <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white border border-[var(--ao-border-subtle)] text-gray-600">
-                {cliInfo.version}
+                {cliInfo.version.split(/\s+/)[0]}
               </span>
             )}
             <span className="text-gray-300 text-xs">→</span>
@@ -280,17 +284,22 @@ export const VisualCliGallery: React.FC<{
   const [tab, setTab] = useState<'installed' | 'all' | 'custom'>(
     selectedPreset === 'custom' ? 'custom' : 'installed',
   );
+  const prevPresetRef = useRef<CliPresetId>(selectedPreset);
 
   useEffect(() => {
+    if (prevPresetRef.current === selectedPreset) return;
+    prevPresetRef.current = selectedPreset;
     if (selectedPreset === 'custom') {
       setTab('custom');
     } else if (selectedPreset) {
       const target = discoveredClis.find((c) => c.id === selectedPreset);
-      if (target && !target.installed && tab === 'installed') {
+      if (target && !target.installed) {
         setTab('all');
+      } else {
+        setTab('installed');
       }
     }
-  }, [selectedPreset, discoveredClis, tab]);
+  }, [selectedPreset, discoveredClis]);
 
   const installed = useMemo(() => discoveredClis.filter((c) => c.installed), [discoveredClis]);
   const visibleClis = tab === 'installed' ? installed : tab === 'all' ? discoveredClis : [];
@@ -385,13 +394,18 @@ export const VisualCliGallery: React.FC<{
                     </div>
                     <div className="flex items-center gap-1.5 mt-1">
                       <span className="text-[10px] font-mono text-gray-500 truncate">
-                        {cli.version || cli.command}
+                        {cli.version ? cli.version.split(/\s+/)[0] : cli.command}
                       </span>
                     </div>
                     <div className="flex flex-wrap gap-1 mt-1.5">
                       {cli.supportsStreamJson && (
                         <span className="text-[9px] px-1.5 py-0.5 rounded bg-indigo-50/80 text-indigo-700">
                           流式 JSON
+                        </span>
+                      )}
+                      {cli.supportsSessionResume && (
+                        <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-50/80 text-emerald-700">
+                          会话续聊
                         </span>
                       )}
                       {cli.supportsPermissions && (

@@ -7,12 +7,15 @@ import { AvatarBadge } from './AvatarBadge';
 import {
   BookmarkIcon,
   CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   CopyIcon,
   FileIcon,
   MentionIcon,
   ReplyIcon,
   RetryIcon,
   TaskBoardIcon,
+  TerminalIcon,
 } from './icons';
 import { MarkdownContent } from './MarkdownContent';
 import { MessageTracePanel } from './MessageTracePanel';
@@ -49,6 +52,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = React.memo(({
 
   const [copied, setCopied] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [diagOpen, setDiagOpen] = useState(false);
   const [savedNotice, setSavedNotice] = useState<'memory' | 'task' | null>(null);
 
   const handleSaveToMemory = async () => {
@@ -327,16 +331,66 @@ export const MessageBubble: React.FC<MessageBubbleProps> = React.memo(({
             />
             <MarkdownContent content={message.content} />
             {isErrorReply && (
-              <div className="mt-2 pt-2 border-t border-rose-100 flex items-center justify-end">
-                <button
-                  type="button"
-                  disabled={retrying}
-                  onClick={() => void handleRetry()}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-medium cursor-pointer disabled:opacity-50"
-                >
-                  <RetryIcon size={12} />
-                  <span>{retrying ? '重试中…' : '重试本次任务'}</span>
-                </button>
+              <div className="mt-2 pt-2 border-t border-rose-100 space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  {message.metadata?.cliDiagnostic ? (
+                    <button
+                      type="button"
+                      onClick={() => setDiagOpen((v) => !v)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200/80 text-slate-700 text-[11px] font-medium cursor-pointer"
+                    >
+                      <TerminalIcon size={11} />
+                      <span>查看 CLI 诊断详情</span>
+                      {diagOpen ? <ChevronDownIcon size={11} /> : <ChevronRightIcon size={11} />}
+                    </button>
+                  ) : (
+                    <span />
+                  )}
+                  <button
+                    type="button"
+                    disabled={retrying}
+                    onClick={() => void handleRetry()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-medium cursor-pointer disabled:opacity-50"
+                  >
+                    <RetryIcon size={12} />
+                    <span>{retrying ? '重试中…' : '重试本次任务'}</span>
+                  </button>
+                </div>
+                {diagOpen && message.metadata?.cliDiagnostic && (
+                  <div className="rounded-xl bg-[#151821] text-slate-200 p-2.5 text-[11px] font-mono space-y-1 overflow-x-auto">
+                    <div>
+                      <span className="text-slate-400">命令: </span>
+                      <span className="text-indigo-300">
+                        {message.metadata.cliDiagnostic.command}{' '}
+                        {message.metadata.cliDiagnostic.argsPreview}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-3 text-[10.5px]">
+                      <span>
+                        <span className="text-slate-400">退出码: </span>
+                        <span className="text-rose-300">
+                          {message.metadata.cliDiagnostic.exitCode ?? '未启动'}
+                        </span>
+                      </span>
+                      {message.metadata.cliDiagnostic.workingDir && (
+                        <span className="truncate max-w-full">
+                          <span className="text-slate-400">目录: </span>
+                          {message.metadata.cliDiagnostic.workingDir}
+                        </span>
+                      )}
+                    </div>
+                    {message.metadata.cliDiagnostic.stderrSnippet && (
+                      <pre className="whitespace-pre-wrap text-[10.5px] text-rose-200/95 bg-black/30 rounded-lg p-2 m-0">
+                        {message.metadata.cliDiagnostic.stderrSnippet}
+                      </pre>
+                    )}
+                    {message.metadata.cliDiagnostic.hint && (
+                      <div className="text-amber-300 text-[10.5px]">
+                        建议: {message.metadata.cliDiagnostic.hint}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>

@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { CliModelsResponse } from '../../shared/types.ts';
 import {
   parseAgyModelsOutput,
+  parseClaudeLocalModels,
+  parseCodexModelsCache,
   parseGeminiModelsOutput,
   parseKiroModelsOutput,
   parseOpenclawModelsOutput,
@@ -45,10 +47,48 @@ gemini-2.5-pro (gemini-2.5-pro)
     expect(gem[0]).toMatchObject({ id: 'auto', isDefault: true, contextWindow: '1M' });
     expect(gem[1]).toMatchObject({ id: 'gemini-2.5-pro', tier: 'flagship', contextWindow: '1M' });
 
-    const oc = parseOpencodeModelsOutput(`anthropic/claude-sonnet-4\nopencode/deepseek-v4.1-flash-free`);
-    expect(oc.length).toBe(2);
-    expect(oc[0]).toMatchObject({ id: 'anthropic/claude-sonnet-4', provider: 'anthropic' });
-    expect(oc[1]).toMatchObject({ id: 'opencode/deepseek-v4.1-flash-free', tier: 'free' });
+    const oc = parseOpencodeModelsOutput(
+      `opencode/deepseek-v4.1-flash-free\nmagpie/codex/gpt-6.2-sol\nanthropic/claude-sonnet-4`,
+    );
+    expect(oc.length).toBe(3);
+    expect(oc[0]).toMatchObject({ id: 'magpie/codex/gpt-6.2-sol', tier: 'flagship', source: 'live' });
+    expect(oc.some((m) => m.id === 'opencode/deepseek-v4.1-flash-free' && m.tier === 'free')).toBe(true);
+
+    const codex = parseCodexModelsCache(
+      JSON.stringify({
+        models: [
+          { slug: 'gpt-6.2-sol', display_name: 'GPT-6.2-Sol', visibility: 'list', context_window: 500000 },
+          { slug: 'gpt-6.2-astra', display_name: 'GPT-6.2-Astra', visibility: 'list', context_window: 272000 },
+          { slug: 'gpt-reserve', display_name: 'Hidden', visibility: 'hide', context_window: 272000 },
+        ],
+      }),
+      'gpt-6.2-sol',
+    );
+    expect(codex.length).toBe(2);
+    expect(codex[0]).toMatchObject({
+      id: 'gpt-6.2-sol',
+      contextWindow: '500K',
+      tier: 'flagship',
+      isDefault: true,
+      source: 'live',
+    });
+    expect(codex[1]).toMatchObject({ id: 'gpt-6.2-astra', contextWindow: '272K', tier: 'flagship' });
+
+    const claude = parseClaudeLocalModels({
+      helpOutput: `--model <model> Use an alias for the latest model (e.g. 'fable', 'opus', or 'sonnet')`,
+      changelogText: `Added Claude Fable 5.2 (claude-fable-5-2), Claude Opus 5.5 (claude-opus-5-5), Claude Sonnet 5.5 (claude-sonnet-5-5), Claude Haiku 5.5 (claude-haiku-5-5).`,
+    });
+    expect(claude.map((m) => m.id)).toEqual([
+      'claude-fable-5-2',
+      'claude-opus-5-5',
+      'claude-sonnet-5-5',
+      'claude-haiku-5-5',
+      'sonnet',
+      'opus',
+      'fable',
+      'haiku',
+    ]);
+    expect(claude.find((m) => m.id === 'claude-sonnet-5-5')?.isDefault).toBe(true);
 
     const claw = parseOpenclawModelsOutput(
       `Model Input Ctx Local Auth Tags\nopenai/gpt-5.5 text 195k no no default`,
@@ -94,9 +134,9 @@ gemini-2.5-pro (gemini-2.5-pro)
     expect(liveRes.models.map((m) => m.id)).toEqual(['gemini-4-neon-xhigh', 'claude-opus-5-5-high']);
 
     const catRes = (await (
-      await fetch(`${base}/api/adapters/models?preset=claude&refresh=1`)
+      await fetch(`${base}/api/adapters/models?preset=qwen&refresh=1`)
     ).json()) as CliModelsResponse;
     expect(catRes.source).toBe('catalog');
-    expect(catRes.models.some((m) => m.id === 'claude-sonnet-4-5')).toBe(true);
+    expect(catRes.models.some((m) => m.id === 'qwen3-coder-next')).toBe(true);
   });
 });

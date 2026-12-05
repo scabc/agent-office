@@ -59,6 +59,7 @@ export const Office25DView: React.FC = React.memo(() => {
     reduceMotion,
     defaultOfficeZoom,
     selectedAgentId,
+    agentLiveAction,
     selectAgent,
     switchRoom,
     setViewMode,
@@ -80,6 +81,7 @@ export const Office25DView: React.FC = React.memo(() => {
       reduceMotion: s.settings.reduceMotion,
       defaultOfficeZoom: s.settings.defaultOfficeZoom,
       selectedAgentId: s.selectedAgentId,
+      agentLiveAction: s.agentLiveAction,
       selectAgent: s.selectAgent,
       switchRoom: s.switchRoom,
       setViewMode: s.setViewMode,
@@ -645,6 +647,7 @@ export const Office25DView: React.FC = React.memo(() => {
             const isWaiting = animState === 'awaiting_approval' || agent.status === 'waiting_approval';
             const isWorking =
               animState === 'working' || animState === 'thinking' || animState === 'task_assigned';
+            const liveAction = isWorking ? agentLiveAction[agent.id] : undefined;
             const isError = animState === 'error';
             const isSelected = selectedAgentId === agent.id;
 
@@ -741,7 +744,9 @@ export const Office25DView: React.FC = React.memo(() => {
                     }`}
                   />
                   <span className="font-semibold">{agent.name}</span>
-                  <span className="text-[10px] text-gray-500">· {ANIM_STATUS_LABEL[animState]}</span>
+                  <span className="text-[10px] text-gray-500">
+                    · {liveAction || ANIM_STATUS_LABEL[animState]}
+                  </span>
                 </button>
               </React.Fragment>
             );

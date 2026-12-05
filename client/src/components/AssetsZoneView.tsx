@@ -51,24 +51,6 @@ import {
 
 type StudioKind = 'local_cli' | 'api' | 'external' | 'mock';
 
-interface ApiPreset {
-  id: string;
-  label: string;
-  adapterType: AdapterType;
-  baseUrl: string;
-  defaultModel: string;
-  requiresKey: boolean;
-}
-
-const API_PRESETS: ApiPreset[] = [
-  { id: 'openai', label: 'OpenAI', adapterType: 'openai_compat', baseUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-4o-mini', requiresKey: true },
-  { id: 'deepseek', label: 'DeepSeek', adapterType: 'openai_compat', baseUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-chat', requiresKey: true },
-  { id: 'openrouter', label: 'OpenRouter', adapterType: 'openai_compat', baseUrl: 'https://openrouter.ai/api/v1', defaultModel: 'openai/gpt-4o-mini', requiresKey: true },
-  { id: 'anthropic', label: 'Anthropic Claude', adapterType: 'anthropic', baseUrl: 'https://api.anthropic.com', defaultModel: 'claude-sonnet-4-20250514', requiresKey: true },
-  { id: 'gemini', label: 'Google Gemini 4', adapterType: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', defaultModel: 'gemini-4-hydrogen', requiresKey: true },
-  { id: 'ollama', label: 'Ollama 本地', adapterType: 'openai_compat', baseUrl: 'http://127.0.0.1:11434/v1', defaultModel: 'qwen2.5:7b', requiresKey: false },
-];
-
 const AGENT_COLORS = ['#4A6CF7', '#E86F51', '#16A37A', '#9333EA', '#0EA5E9', '#E11D48'];
 
 const CAT_LABEL: Record<MemoryCategory, string> = {
@@ -218,7 +200,7 @@ export const AssetsZoneView: React.FC = () => {
 
   const [apiPresetId, setApiPresetId] = useState('openai');
   const [baseUrl, setBaseUrl] = useState('https://api.openai.com/v1');
-  const [model, setModel] = useState('gpt-4o-mini');
+  const [model, setModel] = useState('gpt-6.2-sol');
   const [apiKey, setApiKey] = useState('');
   const [reasoningEffort, setReasoningEffort] = useState<'low' | 'medium' | 'high'>('medium');
   const [externalProto, setExternalProto] = useState<'webhook' | 'mcp'>('webhook');
@@ -336,7 +318,7 @@ export const AssetsZoneView: React.FC = () => {
       setMcpEndpoint(editingAgent.config_summary.mcpEndpoint || '');
     } else {
       setKind('api');
-      const matched = API_PRESETS.find(
+      const matched = API_PROVIDER_CARDS.find(
         (p) =>
           p.adapterType === editingAgent.adapter_type &&
           (!editingAgent.config_summary.baseUrl ||
@@ -353,7 +335,7 @@ export const AssetsZoneView: React.FC = () => {
     if (kind === 'local_cli') return 'local_cli';
     if (kind === 'external') return externalProto;
     if (kind === 'mock') return 'mock';
-    return API_PRESETS.find((p) => p.id === apiPresetId)?.adapterType || 'openai_compat';
+    return API_PROVIDER_CARDS.find((p) => p.id === apiPresetId)?.adapterType || 'openai_compat';
   };
 
   const currentConfig = (): AgentConfig => {
@@ -535,7 +517,7 @@ export const AssetsZoneView: React.FC = () => {
           (kind === 'local_cli'
             ? `${cliPreset === 'custom' ? cliCommand.split('/').pop() || 'Custom CLI' : cliPreset.toUpperCase()} 助手`
             : kind === 'api'
-              ? `${API_PRESETS.find((p) => p.id === apiPresetId)?.label || 'API'} 助手`
+              ? `${API_PROVIDER_CARDS.find((p) => p.id === apiPresetId)?.label || 'API'} 助手`
               : '新协作 Agent');
         const created = await api.createAgent({
           name: finalName,
@@ -961,8 +943,19 @@ export const AssetsZoneView: React.FC = () => {
                   {/* Custom CLI Parser + Input Mode */}
                   {cliPreset === 'custom' && (
                     <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/40 p-3 space-y-2.5">
-                      <div className="text-[11px] font-semibold text-indigo-950">
-                        粘贴完整命令行自动解析（支持带引号参数、{'{{prompt}}'} 或 {'{{prompt_file}}'}）
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-[11px] font-semibold text-indigo-950">
+                          粘贴完整命令行自动解析（支持带引号参数、{'{{prompt}}'} 或 {'{{prompt_file}}'}）
+                        </div>
+                        {(installedClis.length > 0 || discoveredClis.length > 0) && (
+                          <button
+                            type="button"
+                            onClick={() => selectCli(installedClis[0] || discoveredClis[0])}
+                            className="ao-btn ao-btn-ghost !h-6.5 px-2.5 text-[11px]"
+                          >
+                            返回本机预设 CLI
+                          </button>
+                        )}
                       </div>
                       <div className="flex items-center gap-2">
                         <input

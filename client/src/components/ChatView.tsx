@@ -451,6 +451,12 @@ export const ChatView: React.FC = React.memo(() => {
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [concludingMeeting, setConcludingMeeting] = useState(false);
+  const [isScrolledUp, setIsScrolledUp] = useState(false);
+  const [unreadBelow, setUnreadBelow] = useState(0);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const isNearBottomRef = useRef(true);
+  const prevMsgCountRef = useRef(messages.length);
+  const scrollRafRef = useRef<number | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -547,13 +553,56 @@ export const ChatView: React.FC = React.memo(() => {
     }
   };
 
-  const scrollToBottom = useCallback(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  const scrollToBottom = useCallback((instant = false) => {
+    if (scrollRafRef.current !== null) {
+      cancelAnimationFrame(scrollRafRef.current);
+    }
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      bottomRef.current?.scrollIntoView({ behavior: instant ? 'auto' : 'smooth' });
+      isNearBottomRef.current = true;
+      setIsScrolledUp(false);
+      setUnreadBelow(0);
+    });
   }, []);
 
+  const handleMessageScroll = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const near = distanceFromBottom < 120;
+    isNearBottomRef.current = near;
+    setIsScrolledUp(!near);
+    if (near) {
+      setUnreadBelow(0);
+    }
+  }, []);
+
+  const handleStreamAppear = useCallback(() => {
+    if (isNearBottomRef.current) {
+      scrollToBottom(false);
+    }
+  }, [scrollToBottom]);
+
   useEffect(() => {
-    scrollToBottom();
-  }, [messages.length, scrollToBottom]);
+    prevMsgCountRef.current = 0;
+    isNearBottomRef.current = true;
+    setIsScrolledUp(false);
+    setUnreadBelow(0);
+    scrollToBottom(true);
+  }, [activeRoomId, scrollToBottom]);
+
+  useEffect(() => {
+    const prev = prevMsgCountRef.current;
+    prevMsgCountRef.current = messages.length;
+    if (messages.length <= prev) return;
+    const newest = messages[messages.length - 1];
+    if (newest?.sender_type === 'user' || isNearBottomRef.current) {
+      scrollToBottom(prev === 0);
+    } else {
+      setUnreadBelow((u) => u + (messages.length - prev));
+    }
+  }, [messages, scrollToBottom]);
 
   return (
     <section
@@ -673,7 +722,11 @@ export const ChatView: React.FC = React.memo(() => {
       </div>
 
       {/* Message stream */}
-      <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-3 space-y-3.5">
+      <div
+        ref={scrollContainerRef}
+        onScroll={handleMessageScroll}
+        className="flex-1 overflow-y-auto px-4 sm:px-6 py-3 space-y-3.5"
+      >
         {hasMoreMessages && !isFiltering && (
           <div className="flex justify-center">
             <button
@@ -751,11 +804,25 @@ export const ChatView: React.FC = React.memo(() => {
           activeRoomId={activeRoomId}
           agentsMap={agentsMap}
           discussionsMap={discussionsMap}
-          onStreamAppear={scrollToBottom}
+          onStreamAppear={handleStreamAppear}
         />
 
         <div ref={bottomRef} />
       </div>
+
+      {/* Floating Scroll-to-Bottom / Unread Pill */}
+      {(isScrolledUp || unreadBelow > 0) && (
+        <div className="absolute right-6 bottom-[112px] z-20">
+          <button
+            type="button"
+            onClick={() => scrollToBottom(false)}
+            className="ao-surface-chip h-8 px-3 inline-flex items-center gap-1.5 text-xs font-medium text-indigo-700 hover:text-indigo-900 cursor-pointer"
+          >
+            <span>↓</span>
+            <span>{unreadBelow > 0 ? `${unreadBelow} 条新消息 · 回到底部` : '回到底部'}</span>
+          </button>
+        </div>
+      )}
 
       {/* Quiet status strip + Composer */}
       <div className="px-4 sm:px-6 pb-4 pt-2 bg-gradient-to-t from-[#F4F5F7] via-[#F4F5F7] to-transparent relative">

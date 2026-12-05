@@ -427,5 +427,43 @@ describe('CLI Execution Trace, Session Resume & Inspector Hot-Switch', () => {
     ).json()) as { ok: boolean; sampleOutput?: string };
     expect(liveProbe.ok).toBe(true);
     expect(liveProbe.sampleOutput).toContain('就绪');
+
+    // Failing CLI turn persists sanitized cliDiagnostic without leaking cliEnv secrets
+    const failingCli = makeScript(
+      tmpDir,
+      'fail-cli.mjs',
+      `process.stderr.write('authentication token missing in local profile');\nprocess.exit(42);`,
+    );
+    const failAgent = (await (
+      await fetch(`${base}/api/agents`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'FailDiagBot',
+          department_id: 'dept-eng',
+          color: '#E11D48',
+          adapter_type: 'local_cli',
+          config: {
+            cliPreset: 'custom',
+            cliCommand: failingCli,
+            cliEnv: { MY_SECRET_TOKEN: 'secret-val-do-not-leak' },
+          },
+        }),
+      })
+    ).json()) as AgentPublic;
+
+    await fetch(`${base}/api/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ room_id: 'room-main', content: `@${failAgent.name} 触发失败诊断` }),
+    });
+    const failMsg = await waitForAgentCount(5);
+    expect(failMsg.content).toContain('执行出错');
+    expect(failMsg.metadata?.cliDiagnostic).toMatchObject({
+      command: 'fail-cli.mjs',
+      exitCode: 42,
+    });
+    expect(failMsg.metadata?.cliDiagnostic?.stderrSnippet).toContain('authentication token missing');
+    expect(JSON.stringify(failMsg)).not.toContain('secret-val-do-not-leak');
   });
 });

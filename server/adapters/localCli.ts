@@ -2,7 +2,12 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AgentTraceStep, CliInputMode, CliPermissionMode } from '../../shared/types.ts';
+import type {
+  AgentTraceStep,
+  CliDiagnosticMeta,
+  CliInputMode,
+  CliPermissionMode,
+} from '../../shared/types.ts';
 import type { AgentInternal } from '../db/repo.ts';
 import {
   buildOfficeSystemPrompt,
@@ -22,8 +27,25 @@ import {
 } from './cliDrivers.ts';
 import { findCliExecutable, probeCliVersion } from './discover.ts';
 
+export class CliExecutionError extends Error {
+  readonly diagnostic: CliDiagnosticMeta;
+
+  constructor(message: string, diagnostic: CliDiagnosticMeta) {
+    super(message);
+    this.name = 'CliExecutionError';
+    this.diagnostic = diagnostic;
+  }
+}
+
 function stripAnsi(str: string): string {
   return str.replace(/\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g, '');
+}
+
+function sanitizeArgsForDiagnostic(args: string[]): string {
+  return args
+    .map((a) => (a.length > 80 ? `<prompt:${a.length} chars>` : a))
+    .join(' ')
+    .slice(0, 260);
 }
 
 const BLOCKED_ENV_KEYS = new Set([
@@ -492,7 +514,16 @@ export class LocalCliAdapter implements AgentAdapter {
       });
 
       child.on('error', (err) => {
-        finishError(new Error(`无法启动 CLI: ${err.message}`));
+        finishError(
+          new CliExecutionError(`无法启动 CLI: ${err.message}`, {
+            command: path.basename(binaryPath),
+            argsPreview: sanitizeArgsForDiagnostic(args),
+            exitCode: null,
+            stderrSnippet: err.message.slice(0, 240),
+            workingDir: cwd,
+            hint: loginHint,
+          }),
+        );
       });
 
       child.on('close', (code) => {
@@ -506,13 +537,22 @@ export class LocalCliAdapter implements AgentAdapter {
         if (code === 0) {
           resolve(stdout);
         } else {
-          const msg = stripAnsi(stderr).trim() || `退出码 ${code}`;
+          const cleanErr = stripAnsi(stderr).trim();
+          const msg = cleanErr || `退出码 ${code}`;
           const hintSuffix = loginHint && /auth|login|key|unauthorized|token|credential|未登录/i.test(msg)
             ? `（建议：${loginHint}）`
             : '';
           reject(
-            new Error(
+            new CliExecutionError(
               `本地 CLI 执行失败 (${path.basename(binaryPath)}): ${msg.slice(0, 320)}${hintSuffix}`,
+              {
+                command: path.basename(binaryPath),
+                argsPreview: sanitizeArgsForDiagnostic(args),
+                exitCode: code,
+                stderrSnippet: cleanErr ? cleanErr.slice(0, 420) : undefined,
+                workingDir: cwd,
+                hint: loginHint,
+              },
             ),
           );
         }

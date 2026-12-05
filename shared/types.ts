@@ -183,6 +183,15 @@ export interface CliSessionInfo {
   updated_at: string;
 }
 
+export interface CliDiagnosticMeta {
+  command: string;
+  argsPreview: string;
+  exitCode: number | null;
+  stderrSnippet?: string;
+  workingDir?: string;
+  hint?: string;
+}
+
 export interface MessageMetadata {
   taskCard?: TaskCardMeta;
   approvalCard?: ApprovalCardMeta;
@@ -199,6 +208,7 @@ export interface MessageMetadata {
   cliSessionId?: string;
   cliResumed?: boolean;
   durationMs?: number;
+  cliDiagnostic?: CliDiagnosticMeta;
 }
 
 export type TaskStatus = 'todo' | 'in_progress' | 'review' | 'done';
