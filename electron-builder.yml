@@ -19,6 +19,8 @@ files:
 extraResources:
   - from: dist/client
     to: client
+  - from: build-assets/icon.png
+    to: icons/icon.png
   - from: build-assets/trayTemplate.png
     to: icons/trayTemplate.png
   - from: build-assets/trayTemplate@2x.png
@@ -29,13 +31,16 @@ mac:
   icon: build-assets/icon.icns
   identity: null
   hardenedRuntime: false
+  artifactName: "Agent-Office-${version}-mac-${arch}.${ext}"
   target:
     - target: dmg
       arch:
         - arm64
+        - x64
     - target: zip
       arch:
         - arm64
+        - x64
 
 dmg:
   title: Agent Office
@@ -51,7 +56,7 @@ dmg:
       path: /Applications
 
 win:
-  icon: build-assets/icon.png
+  icon: build-assets/icon.ico
   target:
     - target: nsis
       arch:
@@ -66,10 +71,16 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
+  artifactName: "Agent-Office-${version}-win-${arch}-setup.${ext}"
+
+portable:
+  artifactName: "Agent-Office-${version}-win-${arch}-portable.${ext}"
 
 linux:
   icon: build-assets/icon.png
   category: Utility
+  maintainer: "Agent Office Contributors <maintainers@agent-office.dev>"
+  artifactName: "Agent-Office-${version}-linux-${arch}.${ext}"
   target:
     - target: AppImage
       arch:

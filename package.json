@@ -2,9 +2,31 @@
   "name": "agent-office",
   "version": "1.0.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "main": "dist/desktop/main.mjs",
-  "description": "Agent Office v1 — local-first multi-agent group chat with 2.5D office view",
+  "description": "Local-first multi-agent group chat & 2.5D isometric pixel office for Claude Code, Codex, Gemini CLI, Ollama, and Cloud LLMs",
+  "author": "Agent Office Contributors <maintainers@agent-office.dev>",
+  "homepage": "https://github.com/scabc/agent-office#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/scabc/agent-office.git"
+  },
+  "bugs": {
+    "url": "https://github.com/scabc/agent-office/issues"
+  },
+  "keywords": [
+    "ai-agents",
+    "multi-agent",
+    "local-first",
+    "electron",
+    "claude-code",
+    "codex",
+    "gemini-cli",
+    "ollama",
+    "pixel-art",
+    "mcp"
+  ],
   "scripts": {
     "dev": "concurrently -k -n server,web -c cyan,green \"tsx watch server/index.ts\" \"vite\"",
     "build": "tsc --noEmit && vite build",
@@ -13,11 +35,12 @@
     "desktop:icons": "node scripts/generate-desktop-icons.mjs",
     "desktop:build": "npm run build && npm run desktop:icons && node scripts/build-desktop.mjs",
     "desktop:dev": "npm run desktop:build && electron .",
-    "dist:mac": "npm run desktop:build && electron-builder --config electron-builder.yml --mac dmg zip --arm64",
-    "dist:mac:universal": "npm run desktop:build && electron-builder --config electron-builder.yml --mac dmg zip --universal",
-    "dist:win": "npm run desktop:build && electron-builder --config electron-builder.yml --win nsis portable",
-    "dist:linux": "npm run desktop:build && electron-builder --config electron-builder.yml --linux AppImage deb",
-    "dist": "npm run desktop:build && electron-builder --config electron-builder.yml"
+    "dist:mac": "npm run desktop:build && electron-builder --config electron-builder.yml --mac --publish never",
+    "dist:mac:arm64": "npm run desktop:build && electron-builder --config electron-builder.yml --mac dmg zip --arm64 --publish never",
+    "dist:mac:x64": "npm run desktop:build && electron-builder --config electron-builder.yml --mac dmg zip --x64 --publish never",
+    "dist:win": "npm run desktop:build && electron-builder --config electron-builder.yml --win --publish never",
+    "dist:linux": "npm run desktop:build && electron-builder --config electron-builder.yml --linux --publish never",
+    "dist": "npm run desktop:build && electron-builder --config electron-builder.yml --publish never"
   },
   "dependencies": {
     "cors": "^2.8.5",

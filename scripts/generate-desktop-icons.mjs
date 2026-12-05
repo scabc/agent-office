@@ -92,7 +92,7 @@ function fillRect(buf, width, height, x, y, w, h, rgba) {
   }
 }
 
-function renderAppIcon1024() {
+function renderAppIconLogical() {
   const gridSize = 64;
   const logical = Buffer.alloc(gridSize * gridSize * 4);
 
@@ -189,8 +189,12 @@ function renderAppIcon1024() {
     fillRect(logical, gridSize, gridSize, ag.x, ag.y + 4, 6, 4, ag.shirt);
   }
 
-  // Nearest-neighbor 16x integer upscale -> 1024x1024
-  const scale = 16;
+  return { gridSize, logical };
+}
+
+function renderAppIconPng(size) {
+  const { gridSize, logical } = renderAppIconLogical();
+  const scale = Math.max(1, Math.floor(size / gridSize));
   const outSize = gridSize * scale;
   const out = Buffer.alloc(outSize * outSize * 4);
   for (let ly = 0; ly < gridSize; ly++) {
@@ -214,6 +218,53 @@ function renderAppIcon1024() {
     }
   }
   return encodeRgbaPng(outSize, outSize, out);
+}
+
+function renderAppIcon1024() {
+  return renderAppIconPng(1024);
+}
+
+function downscaleLogicalPng(size) {
+  const { gridSize, logical } = renderAppIconLogical();
+  if (size >= gridSize) return renderAppIconPng(size);
+  const out = Buffer.alloc(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    const sy = Math.min(gridSize - 1, Math.floor((y * gridSize) / size));
+    for (let x = 0; x < size; x++) {
+      const sx = Math.min(gridSize - 1, Math.floor((x * gridSize) / size));
+      const sIdx = (sy * gridSize + sx) * 4;
+      const dIdx = (y * size + x) * 4;
+      out[dIdx] = logical[sIdx];
+      out[dIdx + 1] = logical[sIdx + 1];
+      out[dIdx + 2] = logical[sIdx + 2];
+      out[dIdx + 3] = logical[sIdx + 3];
+    }
+  }
+  return encodeRgbaPng(size, size, out);
+}
+
+function buildWindowsIco(entries) {
+  const header = Buffer.alloc(6);
+  header.writeUInt16LE(0, 0); // reserved
+  header.writeUInt16LE(1, 2); // image type: ICO
+  header.writeUInt16LE(entries.length, 4);
+
+  const dirEntries = [];
+  let offset = 6 + entries.length * 16;
+  for (const entry of entries) {
+    const dir = Buffer.alloc(16);
+    dir[0] = entry.size >= 256 ? 0 : entry.size;
+    dir[1] = entry.size >= 256 ? 0 : entry.size;
+    dir[2] = 0;
+    dir[3] = 0;
+    dir.writeUInt16LE(1, 4); // color planes
+    dir.writeUInt16LE(32, 6); // bits per pixel
+    dir.writeUInt32LE(entry.data.length, 8);
+    dir.writeUInt32LE(offset, 12);
+    dirEntries.push(dir);
+    offset += entry.data.length;
+  }
+  return Buffer.concat([header, ...dirEntries, ...entries.map((e) => e.data)]);
 }
 
 function renderTrayIcon(size) {
@@ -285,6 +336,15 @@ function buildMacIcns(iconPngPath, icnsOutPath) {
 fs.mkdirSync(OUT_DIR, { recursive: true });
 const iconPngPath = path.join(OUT_DIR, 'icon.png');
 fs.writeFileSync(iconPngPath, renderAppIcon1024());
+fs.writeFileSync(
+  path.join(OUT_DIR, 'icon.ico'),
+  buildWindowsIco([
+    { size: 16, data: downscaleLogicalPng(16) },
+    { size: 32, data: downscaleLogicalPng(32) },
+    { size: 64, data: downscaleLogicalPng(64) },
+    { size: 256, data: downscaleLogicalPng(256) },
+  ]),
+);
 fs.writeFileSync(path.join(OUT_DIR, 'trayTemplate.png'), renderTrayIcon(16));
 fs.writeFileSync(path.join(OUT_DIR, 'trayTemplate@2x.png'), renderTrayIcon(32));
 

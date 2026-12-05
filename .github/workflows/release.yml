@@ -1,0 +1,96 @@
+name: Release Desktop Installers
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: false
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-upload:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            platform: mac
+            build_cmd: npm run dist:mac
+          - os: windows-latest
+            platform: win
+            build_cmd: npm run dist:win
+          - os: ubuntu-latest
+            platform: linux
+            build_cmd: npm run dist:linux
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build installers (${{ matrix.platform }})
+        run: ${{ matrix.build_cmd }}
+
+      - name: Smoke test packaged macOS app
+        if: matrix.platform == 'mac'
+        run: |
+          AGENT_OFFICE_SMOKE_TEST=1 \
+          AGENT_OFFICE_DATA_DIR=/tmp/ao-ci-smoke \
+          "release/mac-arm64/Agent Office.app/Contents/MacOS/Agent Office"
+
+      - name: Generate SHA256 checksums (${{ matrix.platform }})
+        shell: bash
+        run: |
+          shopt -s nullglob
+          cd release
+          files=( *.dmg *.zip *.exe *.AppImage *.deb )
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "No installer artifacts produced for ${{ matrix.platform }}" >&2
+            exit 1
+          fi
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "${files[@]}" > "SHA256SUMS-${{ matrix.platform }}.txt"
+          else
+            shasum -a 256 "${files[@]}" > "SHA256SUMS-${{ matrix.platform }}.txt"
+          fi
+          cat "SHA256SUMS-${{ matrix.platform }}.txt"
+
+      - name: Upload artifacts to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            TAG="${{ github.event.inputs.tag }}"
+          fi
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "Agent Office $TAG" --generate-notes || true
+          fi
+          shopt -s nullglob
+          artifacts=(
+            release/*.dmg
+            release/*.zip
+            release/*.exe
+            release/*.AppImage
+            release/*.deb
+            release/SHA256SUMS-*.txt
+          )
+          gh release upload "$TAG" "${artifacts[@]}" --clobber
