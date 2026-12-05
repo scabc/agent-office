@@ -7,8 +7,8 @@ interface TaskCardProps {
   meta: TaskCardMeta;
 }
 
-export const TaskCard: React.FC<TaskCardProps> = ({ meta }) => {
-  const { setTasksViewMode } = useOfficeStore();
+export const TaskCard: React.FC<TaskCardProps> = React.memo(({ meta }) => {
+  const setTasksViewMode = useOfficeStore((s) => s.setTasksViewMode);
 
   return (
     <div className="ao-surface-card px-3.5 py-2.5 space-y-1.5">
@@ -56,4 +56,4 @@ export const TaskCard: React.FC<TaskCardProps> = ({ meta }) => {
       )}
     </div>
   );
-};
+});

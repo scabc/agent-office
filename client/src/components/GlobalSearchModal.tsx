@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type { Message } from '@shared/types';
 import { api } from '../api/client';
 import { useOfficeStore } from '../store/useOfficeStore';
@@ -45,28 +46,34 @@ export const GlobalSearchModal: React.FC = () => {
     setShowSettings,
     setShowIconSheet,
     jumpToRoomMessage,
-  } = useOfficeStore();
+  } = useOfficeStore(
+    useShallow((s) => ({
+      searchOpen: s.searchOpen,
+      setSearchOpen: s.setSearchOpen,
+      rooms: s.rooms,
+      agents: s.agents,
+      departments: s.departments,
+      tasks: s.tasks,
+      approvals: s.approvals,
+      memories: s.memories,
+      switchRoom: s.switchRoom,
+      setViewMode: s.setViewMode,
+      selectAgent: s.selectAgent,
+      openTaskInBoard: s.openTaskInBoard,
+      openApprovalInGovernance: s.openApprovalInGovernance,
+      openAgentStudio: s.openAgentStudio,
+      openMemoryAssets: s.openMemoryAssets,
+      setShowSettings: s.setShowSettings,
+      setShowIconSheet: s.setShowIconSheet,
+      jumpToRoomMessage: s.jumpToRoomMessage,
+    })),
+  );
 
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const [remoteMessages, setRemoteMessages] = useState<Message[]>([]);
   const [searchingMsgs, setSearchingMsgs] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
-
-  // Global Cmd/Ctrl+K shortcut spanning all 4 zones
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setSearchOpen(!useOfficeStore.getState().searchOpen);
-      } else if (e.key === 'Escape' && useOfficeStore.getState().searchOpen) {
-        e.preventDefault();
-        setSearchOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [setSearchOpen]);
 
   useEffect(() => {
     if (searchOpen) {

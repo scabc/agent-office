@@ -1,4 +1,10 @@
 import React from 'react';
+import { useShallow } from 'zustand/react/shallow';
+import {
+  preloadAssetsZoneView,
+  preloadGovernanceZoneView,
+  preloadTasksZoneView,
+} from '../lazyViews';
 import { useOfficeStore, type PrimaryZone } from '../store/useOfficeStore';
 import {
   CollapseIcon,
@@ -10,20 +16,28 @@ import {
   ZoneTasksIcon,
 } from './icons';
 
-export const PrimaryRail: React.FC = () => {
+export const PrimaryRail: React.FC = React.memo(() => {
   const {
     activeZone,
-    setActiveZone,
-    tasks,
-    approvals,
     sidebarCollapsed,
+    passwordEnabled,
+    openTasksCount,
+    pendingApprovalsCount,
+    setActiveZone,
     toggleSidebar,
-    authStatus,
     logout,
-  } = useOfficeStore();
-
-  const openTasksCount = tasks.filter((t) => t.status !== 'done').length;
-  const pendingApprovalsCount = approvals.filter((a) => a.status === 'pending').length;
+  } = useOfficeStore(
+    useShallow((s) => ({
+      activeZone: s.activeZone,
+      sidebarCollapsed: s.sidebarCollapsed,
+      passwordEnabled: s.authStatus.passwordEnabled,
+      openTasksCount: s.tasks.reduce((n, t) => (t.status !== 'done' ? n + 1 : n), 0),
+      pendingApprovalsCount: s.approvals.reduce((n, a) => (a.status === 'pending' ? n + 1 : n), 0),
+      setActiveZone: s.setActiveZone,
+      toggleSidebar: s.toggleSidebar,
+      logout: s.logout,
+    })),
+  );
 
   const items: {
     id: PrimaryZone;
@@ -65,6 +79,16 @@ export const PrimaryRail: React.FC = () => {
               type="button"
               data-zone={item.id}
               data-active={isActive}
+              onMouseEnter={() => {
+                if (item.id === 'tasks') preloadTasksZoneView();
+                else if (item.id === 'governance') preloadGovernanceZoneView();
+                else if (item.id === 'assets') preloadAssetsZoneView();
+              }}
+              onFocus={() => {
+                if (item.id === 'tasks') preloadTasksZoneView();
+                else if (item.id === 'governance') preloadGovernanceZoneView();
+                else if (item.id === 'assets') preloadAssetsZoneView();
+              }}
               onClick={() => setActiveZone(item.id)}
               title={item.label}
               className="ao-rail-item"
@@ -102,7 +126,7 @@ export const PrimaryRail: React.FC = () => {
           {sidebarCollapsed ? <ExpandIcon size={15} /> : <CollapseIcon size={15} />}
         </button>
 
-        {authStatus.passwordEnabled && (
+        {passwordEnabled && (
           <button
             type="button"
             onClick={() => void logout()}
@@ -116,4 +140,4 @@ export const PrimaryRail: React.FC = () => {
       </div>
     </nav>
   );
-};
+});

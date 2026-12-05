@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type { AgentStatus } from '@shared/types';
 import { api } from '../api/client';
 import { useOfficeStore } from '../store/useOfficeStore';
@@ -42,7 +43,23 @@ export const CollabOverviewView: React.FC = () => {
     openAgentStudio,
     focusMessage,
     setError,
-  } = useOfficeStore();
+  } = useOfficeStore(
+    useShallow((s) => ({
+      agents: s.agents,
+      departments: s.departments,
+      tasks: s.tasks,
+      messages: s.messages,
+      approvals: s.approvals,
+      activeRoomId: s.activeRoomId,
+      selectAgent: s.selectAgent,
+      appendMentionToComposer: s.appendMentionToComposer,
+      openApprovalInGovernance: s.openApprovalInGovernance,
+      openTaskInBoard: s.openTaskInBoard,
+      openAgentStudio: s.openAgentStudio,
+      focusMessage: s.focusMessage,
+      setError: s.setError,
+    })),
+  );
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [deptFilter, setDeptFilter] = useState<string>('all');

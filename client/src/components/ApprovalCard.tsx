@@ -11,13 +11,13 @@ interface ApprovalCardProps {
   highlighted?: boolean;
 }
 
-export const ApprovalCard: React.FC<ApprovalCardProps> = ({
+export const ApprovalCard: React.FC<ApprovalCardProps> = React.memo(({
   message,
   meta,
   agent,
   highlighted,
 }) => {
-  const { openApprovalInGovernance } = useOfficeStore();
+  const openApprovalInGovernance = useOfficeStore((s) => s.openApprovalInGovernance);
 
   const isPending = meta.status === 'pending';
   const isExecuted = meta.status === 'executed' || meta.status === 'approved';
@@ -122,4 +122,4 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
       </div>
     </div>
   );
-};
+});

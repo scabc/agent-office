@@ -1,4 +1,13 @@
 import React from 'react';
+import { useShallow } from 'zustand/react/shallow';
+import {
+  preloadAssetsZoneView,
+  preloadCollabOverviewView,
+  preloadGlobalSearchModal,
+  preloadGovernanceZoneView,
+  preloadOffice25DView,
+  preloadSettingsModal,
+} from '../lazyViews';
 import {
   useOfficeStore,
   type AssetsViewMode,
@@ -24,18 +33,16 @@ import {
   StudioAddIcon,
 } from './icons';
 
-export const TopBar: React.FC = () => {
+export const TopBar: React.FC = React.memo(() => {
   const {
     activeZone,
-    rooms,
-    activeRoomId,
-    approvals,
-    settings,
     connected,
     viewMode,
     tasksViewMode,
     governanceViewMode,
     assetsViewMode,
+    pendingCount,
+    zoneContextText,
     setViewMode,
     setTasksViewMode,
     setGovernanceViewMode,
@@ -44,21 +51,39 @@ export const TopBar: React.FC = () => {
     openApprovalInGovernance,
     openAgentStudio,
     setShowSettings,
-  } = useOfficeStore();
-
-  const pendingApprovals = approvals.filter((a) => a.status === 'pending');
-  const activeRoom = rooms.find((r) => r.id === activeRoomId);
-
-  const zoneContextText =
-    activeZone === 'collab'
-      ? activeRoom?.type === 'meeting'
-        ? activeRoom.name
-        : settings.roomName
-      : activeZone === 'tasks'
-        ? '任务执行看板'
-        : activeZone === 'governance'
-          ? '治理与审计中心'
-          : '资产与 Agent Studio';
+  } = useOfficeStore(
+    useShallow((s) => {
+      const activeRoom = s.rooms.find((r) => r.id === s.activeRoomId);
+      const contextText =
+        s.activeZone === 'collab'
+          ? activeRoom?.type === 'meeting'
+            ? activeRoom.name
+            : s.settings.roomName
+          : s.activeZone === 'tasks'
+            ? '任务执行看板'
+            : s.activeZone === 'governance'
+              ? '治理与审计中心'
+              : '资产与 Agent Studio';
+      return {
+        activeZone: s.activeZone,
+        connected: s.connected,
+        viewMode: s.viewMode,
+        tasksViewMode: s.tasksViewMode,
+        governanceViewMode: s.governanceViewMode,
+        assetsViewMode: s.assetsViewMode,
+        pendingCount: s.approvals.reduce((n, a) => (a.status === 'pending' ? n + 1 : n), 0),
+        zoneContextText: contextText,
+        setViewMode: s.setViewMode,
+        setTasksViewMode: s.setTasksViewMode,
+        setGovernanceViewMode: s.setGovernanceViewMode,
+        setAssetsViewMode: s.setAssetsViewMode,
+        setSearchOpen: s.setSearchOpen,
+        openApprovalInGovernance: s.openApprovalInGovernance,
+        openAgentStudio: s.openAgentStudio,
+        setShowSettings: s.setShowSettings,
+      };
+    }),
+  );
 
   const collabViews: { id: ViewMode; label: string; Icon: React.FC<{ size?: number; active?: boolean }> }[] = [
     { id: 'chat', label: '聊天', Icon: ChatViewIcon },
@@ -132,6 +157,14 @@ export const TopBar: React.FC = () => {
                   type="button"
                   data-view={id}
                   data-active={active}
+                  onMouseEnter={() => {
+                    if (id === 'split' || id === 'office') preloadOffice25DView();
+                    else if (id === 'overview') preloadCollabOverviewView();
+                  }}
+                  onFocus={() => {
+                    if (id === 'split' || id === 'office') preloadOffice25DView();
+                    else if (id === 'overview') preloadCollabOverviewView();
+                  }}
                   onClick={() => setViewMode(id)}
                   className="ao-segmented-item"
                 >
@@ -211,7 +244,12 @@ export const TopBar: React.FC = () => {
       <div className="flex items-center justify-end gap-2 shrink-0">
         <button
           type="button"
-          onClick={() => setSearchOpen(true)}
+          onMouseEnter={preloadGlobalSearchModal}
+          onFocus={preloadGlobalSearchModal}
+          onClick={() => {
+            preloadGlobalSearchModal();
+            setSearchOpen(true);
+          }}
           title="全局搜索（⌘K）"
           className="ao-btn ao-btn-ghost"
         >
@@ -224,24 +262,34 @@ export const TopBar: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => openApprovalInGovernance(pendingApprovals[0]?.id ?? null)}
+          onMouseEnter={preloadGovernanceZoneView}
+          onFocus={preloadGovernanceZoneView}
+          onClick={() => {
+            preloadGovernanceZoneView();
+            const firstPendingId =
+              useOfficeStore.getState().approvals.find((a) => a.status === 'pending')?.id ?? null;
+            openApprovalInGovernance(firstPendingId);
+          }}
           title="前往治理审批中心"
           className={`ao-btn ao-tabular ${
-            pendingApprovals.length > 0 ? 'ao-btn-warning' : 'ao-btn-ghost'
+            pendingCount > 0 ? 'ao-btn-warning' : 'ao-btn-ghost'
           }`}
         >
-          <ApprovalsIcon size={14} active={pendingApprovals.length > 0} />
+          <ApprovalsIcon size={14} active={pendingCount > 0} />
           <span className="hidden sm:inline">
-            {pendingApprovals.length > 0 ? `${pendingApprovals.length} 待批准` : '审批 0'}
+            {pendingCount > 0 ? `${pendingCount} 待批准` : '审批 0'}
           </span>
-          {pendingApprovals.length > 0 && (
-            <span className="sm:hidden">{pendingApprovals.length}</span>
-          )}
+          {pendingCount > 0 && <span className="sm:hidden">{pendingCount}</span>}
         </button>
 
         <button
           type="button"
-          onClick={() => openAgentStudio('create')}
+          onMouseEnter={preloadAssetsZoneView}
+          onFocus={preloadAssetsZoneView}
+          onClick={() => {
+            preloadAssetsZoneView();
+            openAgentStudio('create');
+          }}
           className="ao-btn ao-btn-primary"
         >
           <StudioAddIcon size={14} active />
@@ -250,7 +298,12 @@ export const TopBar: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => setShowSettings(true)}
+          onMouseEnter={preloadSettingsModal}
+          onFocus={preloadSettingsModal}
+          onClick={() => {
+            preloadSettingsModal();
+            setShowSettings(true);
+          }}
           title="工作区设置"
           aria-label="工作区设置"
           className="ao-btn ao-btn-ghost ao-btn-icon"
@@ -260,4 +313,4 @@ export const TopBar: React.FC = () => {
       </div>
     </header>
   );
-};
+});

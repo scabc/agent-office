@@ -14,6 +14,19 @@ export default defineConfig({
   build: {
     outDir: path.resolve(__dirname, 'dist/client'),
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules')) {
+            if (/[\\/]node_modules[\\/](react|react-dom|scheduler|zustand)[\\/]/.test(id)) {
+              return 'vendor-react';
+            }
+            return 'vendor-markdown';
+          }
+          return undefined;
+        },
+      },
+    },
   },
   server: {
     port: 5173,

@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { api } from '../api/client';
+import { preloadAgentInspectorDrawer } from '../lazyViews';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { AvatarBadge } from './AvatarBadge';
 import {
@@ -38,7 +40,7 @@ const STATUS_LABEL: Record<string, string> = {
 
 const DEPT_COLORS = ['#E86F51', '#4A6CF7', '#16A37A', '#9333EA', '#0EA5E9', '#D97706'];
 
-export const Sidebar: React.FC = () => {
+export const Sidebar: React.FC = React.memo(() => {
   const {
     rooms,
     activeRoomId,
@@ -50,7 +52,20 @@ export const Sidebar: React.FC = () => {
     selectAgent,
     appendMentionToComposer,
     setError,
-  } = useOfficeStore();
+  } = useOfficeStore(
+    useShallow((s) => ({
+      rooms: s.rooms,
+      activeRoomId: s.activeRoomId,
+      departments: s.departments,
+      agents: s.agents,
+      selectedAgentId: s.selectedAgentId,
+      sidebarCollapsed: s.sidebarCollapsed,
+      switchRoom: s.switchRoom,
+      selectAgent: s.selectAgent,
+      appendMentionToComposer: s.appendMentionToComposer,
+      setError: s.setError,
+    })),
+  );
 
   const [addingDept, setAddingDept] = useState(false);
   const [deptName, setDeptName] = useState('');
@@ -352,7 +367,12 @@ export const Sidebar: React.FC = () => {
                       <div
                         key={agent.id}
                         data-agent-row={agent.id}
-                        onClick={() => selectAgent(isSelected ? null : agent.id)}
+                        onMouseEnter={preloadAgentInspectorDrawer}
+                        onFocus={preloadAgentInspectorDrawer}
+                        onClick={() => {
+                          preloadAgentInspectorDrawer();
+                          selectAgent(isSelected ? null : agent.id);
+                        }}
                         className={`group flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] cursor-pointer border transition-all ${
                           isSelected
                             ? 'bg-white/95 border-[var(--ao-border-edge)] shadow-2xs'
@@ -416,4 +436,4 @@ export const Sidebar: React.FC = () => {
       </div>
     </aside>
   );
-};
+});

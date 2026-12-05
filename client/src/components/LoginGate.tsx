@@ -4,7 +4,7 @@ import { useOfficeStore } from '../store/useOfficeStore';
 import { LockIcon, LogoMarkIcon, SpinnerIcon } from './icons';
 
 export const LoginGate: React.FC = () => {
-  const { loadWorkspace } = useOfficeStore();
+  const loadWorkspace = useOfficeStore((s) => s.loadWorkspace);
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);

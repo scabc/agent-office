@@ -1,20 +1,31 @@
-import React, { useEffect } from 'react';
-import { AgentInspectorDrawer } from './components/AgentInspectorDrawer';
-import { AssetsZoneView } from './components/AssetsZoneView';
+import React, { Suspense, useEffect } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { ChatView } from './components/ChatView';
-import { CollabOverviewView } from './components/CollabOverviewView';
-import { GlobalSearchModal } from './components/GlobalSearchModal';
-import { GovernanceZoneView } from './components/GovernanceZoneView';
 import { CloseIcon, SpinnerIcon, WarningIcon } from './components/icons';
-import { IconSheetModal } from './components/IconSheetModal';
 import { LoginGate } from './components/LoginGate';
-import { Office25DView } from './components/Office25DView';
 import { PrimaryRail } from './components/PrimaryRail';
-import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
-import { TasksZoneView } from './components/TasksZoneView';
 import { TopBar } from './components/TopBar';
+import {
+  LazyAgentInspectorDrawer,
+  LazyAssetsZoneView,
+  LazyCollabOverviewView,
+  LazyGlobalSearchModal,
+  LazyGovernanceZoneView,
+  LazyIconSheetModal,
+  LazyOffice25DView,
+  LazySettingsModal,
+  LazyTasksZoneView,
+  preloadGlobalSearchModal,
+} from './lazyViews';
 import { useOfficeStore } from './store/useOfficeStore';
+
+const ZoneLoadingFallback: React.FC = () => (
+  <div className="flex-1 h-full flex items-center justify-center bg-[var(--ao-shell-bg)] text-gray-500 gap-2">
+    <SpinnerIcon size={18} className="text-gray-700" />
+    <span className="text-xs font-medium">正在加载视图…</span>
+  </div>
+);
 
 export const App: React.FC = () => {
   const {
@@ -22,28 +33,72 @@ export const App: React.FC = () => {
     error,
     activeZone,
     viewMode,
-    settings,
-    authStatus,
+    uiTheme,
+    reduceMotion,
+    passwordEnabled,
+    authenticated,
+    hasSelectedAgent,
+    showSettings,
+    searchOpen,
+    showIconSheet,
     init,
     setError,
-  } = useOfficeStore();
+    setSearchOpen,
+  } = useOfficeStore(
+    useShallow((s) => ({
+      loading: s.loading,
+      error: s.error,
+      activeZone: s.activeZone,
+      viewMode: s.viewMode,
+      uiTheme: s.settings.uiTheme,
+      reduceMotion: s.settings.reduceMotion,
+      passwordEnabled: s.authStatus.passwordEnabled,
+      authenticated: s.authStatus.authenticated,
+      hasSelectedAgent: s.selectedAgentId !== null,
+      showSettings: s.showSettings,
+      searchOpen: s.searchOpen,
+      showIconSheet: s.showIconSheet,
+      init: s.init,
+      setError: s.setError,
+      setSearchOpen: s.setSearchOpen,
+    })),
+  );
 
   useEffect(() => {
     void init();
   }, [init]);
 
   useEffect(() => {
-    const theme = settings.uiTheme || 'crystal';
+    const theme = uiTheme || 'crystal';
     document.documentElement.dataset.aoTheme = theme;
-    document.documentElement.dataset.aoReduceMotion = settings.reduceMotion ? '1' : '0';
-  }, [settings.uiTheme, settings.reduceMotion]);
+    document.documentElement.dataset.aoReduceMotion = reduceMotion ? '1' : '0';
+  }, [uiTheme, reduceMotion]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        preloadGlobalSearchModal();
+        setSearchOpen(!useOfficeStore.getState().searchOpen);
+      } else if (e.key === 'Escape' && useOfficeStore.getState().searchOpen) {
+        e.preventDefault();
+        setSearchOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [setSearchOpen]);
 
   const isStandaloneIconSheet =
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).get('icon-sheet') === '1';
 
   if (isStandaloneIconSheet) {
-    return <IconSheetModal standalone />;
+    return (
+      <Suspense fallback={<ZoneLoadingFallback />}>
+        <LazyIconSheetModal standalone />
+      </Suspense>
+    );
   }
 
   if (loading) {
@@ -55,7 +110,7 @@ export const App: React.FC = () => {
     );
   }
 
-  if (authStatus.passwordEnabled && !authStatus.authenticated) {
+  if (passwordEnabled && !authenticated) {
     return <LoginGate />;
   }
 
@@ -95,13 +150,17 @@ export const App: React.FC = () => {
 
             {viewMode === 'office' && (
               <div key="view-office" className="ao-enter-view flex-1 min-w-0 h-full">
-                <Office25DView />
+                <Suspense fallback={<ZoneLoadingFallback />}>
+                  <LazyOffice25DView />
+                </Suspense>
               </div>
             )}
 
             {viewMode === 'overview' && (
               <div key="view-overview" className="ao-enter-view flex-1 min-w-0 h-full">
-                <CollabOverviewView />
+                <Suspense fallback={<ZoneLoadingFallback />}>
+                  <LazyCollabOverviewView />
+                </Suspense>
               </div>
             )}
 
@@ -114,7 +173,9 @@ export const App: React.FC = () => {
                   <ChatView />
                 </div>
                 <div className="lg:col-span-6 h-full min-h-0">
-                  <Office25DView />
+                  <Suspense fallback={<ZoneLoadingFallback />}>
+                    <LazyOffice25DView />
+                  </Suspense>
                 </div>
               </div>
             )}
@@ -124,29 +185,51 @@ export const App: React.FC = () => {
         {/* Zone 2: 任务 (Plan Kanban / List + Execute Context Panel) */}
         {activeZone === 'tasks' && (
           <div key="zone-tasks" className="ao-enter-view flex-1 flex min-w-0 h-full overflow-hidden">
-            <TasksZoneView />
+            <Suspense fallback={<ZoneLoadingFallback />}>
+              <LazyTasksZoneView />
+            </Suspense>
           </div>
         )}
 
         {/* Zone 3: 治理 (Approvals Queue / Audit / Quotas / System Logs) */}
         {activeZone === 'governance' && (
           <div key="zone-governance" className="ao-enter-view flex-1 flex min-w-0 h-full overflow-hidden">
-            <GovernanceZoneView />
+            <Suspense fallback={<ZoneLoadingFallback />}>
+              <LazyGovernanceZoneView />
+            </Suspense>
           </div>
         )}
 
         {/* Zone 4: 资产 (Agent Studio / Shared Memory) */}
         {activeZone === 'assets' && (
           <div key="zone-assets" className="ao-enter-view flex-1 flex min-w-0 h-full overflow-hidden">
-            <AssetsZoneView />
+            <Suspense fallback={<ZoneLoadingFallback />}>
+              <LazyAssetsZoneView />
+            </Suspense>
           </div>
         )}
       </main>
 
-      <AgentInspectorDrawer />
-      <SettingsModal />
-      <GlobalSearchModal />
-      <IconSheetModal />
+      {hasSelectedAgent && (
+        <Suspense fallback={null}>
+          <LazyAgentInspectorDrawer />
+        </Suspense>
+      )}
+      {showSettings && (
+        <Suspense fallback={null}>
+          <LazySettingsModal />
+        </Suspense>
+      )}
+      {searchOpen && (
+        <Suspense fallback={null}>
+          <LazyGlobalSearchModal />
+        </Suspense>
+      )}
+      {showIconSheet && (
+        <Suspense fallback={null}>
+          <LazyIconSheetModal />
+        </Suspense>
+      )}
     </div>
   );
 };

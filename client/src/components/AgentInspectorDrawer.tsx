@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { api } from '../api/client';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { AvatarBadge } from './AvatarBadge';
@@ -36,7 +37,19 @@ export const AgentInspectorDrawer: React.FC = () => {
     openApprovalInGovernance,
     openAgentStudio,
     setError,
-  } = useOfficeStore();
+  } = useOfficeStore(
+    useShallow((s) => ({
+      agents: s.agents,
+      departments: s.departments,
+      approvals: s.approvals,
+      selectedAgentId: s.selectedAgentId,
+      selectAgent: s.selectAgent,
+      appendMentionToComposer: s.appendMentionToComposer,
+      openApprovalInGovernance: s.openApprovalInGovernance,
+      openAgentStudio: s.openAgentStudio,
+      setError: s.setError,
+    })),
+  );
 
   const [busy, setBusy] = useState(false);
 

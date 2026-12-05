@@ -477,11 +477,15 @@ export const useOfficeStore = create<OfficeState>((set, get) => ({
         }));
         break;
       case 'agent:status_changed':
-        set((s) => ({
-          agents: s.agents.map((a) =>
-            a.id === ev.payload.agentId ? { ...a, status: ev.payload.status } : a,
-          ),
-        }));
+        set((s) => {
+          const target = s.agents.find((a) => a.id === ev.payload.agentId);
+          if (!target || target.status === ev.payload.status) return s;
+          return {
+            agents: s.agents.map((a) =>
+              a.id === ev.payload.agentId ? { ...a, status: ev.payload.status } : a,
+            ),
+          };
+        });
         break;
       case 'agent:quota_updated':
         set((s) => ({
@@ -503,9 +507,12 @@ export const useOfficeStore = create<OfficeState>((set, get) => ({
         });
         break;
       case 'message:updated':
-        set((s) => ({
-          messages: s.messages.map((m) => (m.id === ev.payload.id ? ev.payload : m)),
-        }));
+        set((s) => {
+          if (!s.messages.some((m) => m.id === ev.payload.id)) return s;
+          return {
+            messages: s.messages.map((m) => (m.id === ev.payload.id ? ev.payload : m)),
+          };
+        });
         break;
       case 'message:delta':
         set((s) => {
@@ -526,6 +533,7 @@ export const useOfficeStore = create<OfficeState>((set, get) => ({
         break;
       case 'message:stream_done':
         set((s) => {
+          if (!(ev.payload.tempId in s.streamingBuffers)) return s;
           const copy = { ...s.streamingBuffers };
           delete copy[ev.payload.tempId];
           return { streamingBuffers: copy };

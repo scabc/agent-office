@@ -292,9 +292,19 @@ describe('Agent Office 100x Frontier Upgrade (GPT-6.2 Astra + Parallel + Rooms +
 
     const cliFast = (name: string) => {
       const p = path.join(tmpDir, `cli-${name}.mjs`);
+      const timingPath = path.join(tmpDir, `timing-${name}.json`);
       fs.writeFileSync(
         p,
-        `#!/usr/bin/env node\nprocess.stdin.resume();\nprocess.stdin.on('end', () => setTimeout(() => process.stdout.write('${name} 已完成汇报'), 220));\n`,
+        `#!/usr/bin/env node
+import fs from 'node:fs';
+const start = Date.now();
+process.stdin.resume();
+process.stdin.on('end', () => setTimeout(() => {
+  const end = Date.now();
+  fs.writeFileSync(${JSON.stringify(timingPath)}, JSON.stringify({ start, end }));
+  process.stdout.write('${name} 已完成汇报');
+}, 240));
+`,
         { mode: 0o755 },
       );
       return p;
@@ -326,8 +336,18 @@ describe('Agent Office 100x Frontier Upgrade (GPT-6.2 Astra + Parallel + Rooms +
     await processingPromise;
     const elapsed = Date.now() - t0;
 
-    // Two 220ms tasks executed in parallel wave finish well under 430ms (sequential would exceed 460ms)
-    expect(elapsed).toBeLessThan(430);
+    // Assert deterministic execution interval overlap under parallel wave execution (CPU-load safe)
+    const timingA = JSON.parse(fs.readFileSync(path.join(tmpDir, 'timing-甲.json'), 'utf8')) as {
+      start: number;
+      end: number;
+    };
+    const timingB = JSON.parse(fs.readFileSync(path.join(tmpDir, 'timing-乙.json'), 'utf8')) as {
+      start: number;
+      end: number;
+    };
+    expect(timingA.start).toBeLessThan(timingB.end);
+    expect(timingB.start).toBeLessThan(timingA.end);
+    expect(elapsed).toBeLessThan(4000);
     const mainMsgs = app.repo.listMessages('room-main', 20);
     expect(mainMsgs.some((m) => m.content.includes('甲 已完成汇报'))).toBe(true);
     expect(mainMsgs.some((m) => m.content.includes('乙 已完成汇报'))).toBe(true);

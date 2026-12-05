@@ -12,24 +12,48 @@ interface DiscussionCollapseCardProps {
   agentsMap: Map<string, AgentPublic>;
   departmentsMap: Map<string, Department>;
   messagesMap: Map<string, Message>;
-  streamingText?: { agentId: string; text: string }[];
   defaultExpanded?: boolean;
 }
 
-export const DiscussionCollapseCard: React.FC<DiscussionCollapseCardProps> = ({
+const DiscussionStreams: React.FC<{
+  discussionId: string;
+  agentsMap: Map<string, AgentPublic>;
+}> = React.memo(({ discussionId, agentsMap }) => {
+  const streamingBuffers = useOfficeStore((s) => s.streamingBuffers);
+  const streamingText = Object.values(streamingBuffers).filter(
+    (sb) => sb.discussionId === discussionId,
+  );
+  if (streamingText.length === 0) return null;
+  return (
+    <>
+      {streamingText.map((sb) => {
+        const ag = agentsMap.get(sb.agentId);
+        return (
+          <div key={sb.tempId} className="flex items-start gap-2.5 opacity-90">
+            <AvatarBadge name={ag?.name || 'A'} color={ag?.color || '#4A6CF7'} status="working" size="sm" />
+            <div className="rounded-2xl rounded-tl-sm bg-white border border-gray-200 px-3 py-2 text-xs text-gray-700 whitespace-pre-wrap">
+              {sb.text}
+              <span className="inline-block w-1.5 h-3.5 bg-indigo-500 ml-1 animate-pulse align-middle" />
+            </div>
+          </div>
+        );
+      })}
+    </>
+  );
+});
+
+export const DiscussionCollapseCard: React.FC<DiscussionCollapseCardProps> = React.memo(({
   discussion,
   messages,
   agentsMap,
   departmentsMap,
   messagesMap,
-  streamingText = [],
   defaultExpanded = false,
 }) => {
-  const { expandedDiscussionIds, toggleDiscussionExpanded, setError } = useOfficeStore();
+  const explicit = useOfficeStore((s) => s.expandedDiscussionIds[discussion.id]);
   const hasHighlightedInside = useOfficeStore((s) =>
     messages.some((m) => m.id === s.highlightedMessageId),
   );
-  const explicit = expandedDiscussionIds[discussion.id];
   const isExpanded = (explicit !== undefined ? explicit : defaultExpanded) || hasHighlightedInside;
 
   const participants = discussion.participant_agent_ids
@@ -41,7 +65,7 @@ export const DiscussionCollapseCard: React.FC<DiscussionCollapseCardProps> = ({
     try {
       await api.stopDiscussion(discussion.id);
     } catch (err) {
-      setError((err as Error).message);
+      useOfficeStore.getState().setError((err as Error).message);
     }
   };
 
@@ -51,7 +75,7 @@ export const DiscussionCollapseCard: React.FC<DiscussionCollapseCardProps> = ({
     <div className="ao-surface-card my-2 overflow-hidden transition-all border-indigo-200/75">
       {/* Calm clickable Swarm-style summary header */}
       <div
-        onClick={() => toggleDiscussionExpanded(discussion.id)}
+        onClick={() => useOfficeStore.getState().toggleDiscussionExpanded(discussion.id)}
         className="px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer hover:bg-indigo-50/45 transition-colors select-none"
       >
         <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -115,31 +139,31 @@ export const DiscussionCollapseCard: React.FC<DiscussionCollapseCardProps> = ({
       {/* Expanded replay timeline */}
       {isExpanded && (
         <div className="border-t border-indigo-200/60 bg-white/60 px-4 py-3 space-y-3">
-          {messages.map((msg) => (
-            <MessageBubble
-              key={msg.id}
-              message={msg}
-              agentsMap={agentsMap}
-              departmentsMap={departmentsMap}
-              messagesMap={messagesMap}
-              compact
-            />
-          ))}
-
-          {streamingText.map((sb, idx) => {
-            const ag = agentsMap.get(sb.agentId);
+          {messages.map((msg) => {
+            const agent = msg.sender_type === 'agent' ? agentsMap.get(msg.sender_id) : undefined;
+            const dept = agent ? departmentsMap.get(agent.department_id) : undefined;
+            const replyTarget = msg.reply_to_id ? messagesMap.get(msg.reply_to_id) : undefined;
+            const replySenderName = replyTarget
+              ? replyTarget.sender_type === 'user'
+                ? '我'
+                : agentsMap.get(replyTarget.sender_id)?.name || '系统'
+              : null;
             return (
-              <div key={idx} className="flex items-start gap-2.5 opacity-90">
-                <AvatarBadge name={ag?.name || 'A'} color={ag?.color || '#4A6CF7'} status="working" size="sm" />
-                <div className="rounded-2xl rounded-tl-sm bg-white border border-gray-200 px-3 py-2 text-xs text-gray-700 whitespace-pre-wrap">
-                  {sb.text}
-                  <span className="inline-block w-1.5 h-3.5 bg-indigo-500 ml-1 animate-pulse align-middle" />
-                </div>
-              </div>
+              <MessageBubble
+                key={msg.id}
+                message={msg}
+                agent={agent}
+                dept={dept}
+                replyTarget={replyTarget}
+                replySenderName={replySenderName}
+                compact
+              />
             );
           })}
+
+          <DiscussionStreams discussionId={discussion.id} agentsMap={agentsMap} />
         </div>
       )}
     </div>
   );
-};
+});

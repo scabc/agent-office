@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type { ApprovalRequest, LogEntry, SystemInfo } from '@shared/types';
 import { api } from '../api/client';
 import { useOfficeStore } from '../store/useOfficeStore';
@@ -48,7 +49,22 @@ export const GovernanceZoneView: React.FC = () => {
     setShowSettings,
     jumpToRoomMessage,
     setError,
-  } = useOfficeStore();
+  } = useOfficeStore(
+    useShallow((s) => ({
+      approvals: s.approvals,
+      agents: s.agents,
+      departments: s.departments,
+      rooms: s.rooms,
+      settings: s.settings,
+      governanceViewMode: s.governanceViewMode,
+      focusedApprovalId: s.focusedApprovalId,
+      sidebarCollapsed: s.sidebarCollapsed,
+      setGovernanceViewMode: s.setGovernanceViewMode,
+      setShowSettings: s.setShowSettings,
+      jumpToRoomMessage: s.jumpToRoomMessage,
+      setError: s.setError,
+    })),
+  );
 
   const [submittingId, setSubmittingId] = useState<string | null>(null);
   const [auditFilter, setAuditFilter] = useState<string>('all');

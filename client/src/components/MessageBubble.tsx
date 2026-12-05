@@ -20,9 +20,10 @@ import { TaskCard } from './TaskCard';
 
 interface MessageBubbleProps {
   message: Message;
-  agentsMap: Map<string, AgentPublic>;
-  departmentsMap: Map<string, Department>;
-  messagesMap: Map<string, Message>;
+  agent?: AgentPublic;
+  dept?: Department;
+  replyTarget?: Message;
+  replySenderName?: string | null;
   compact?: boolean;
 }
 
@@ -35,22 +36,16 @@ function formatTime(iso: string): string {
   }
 }
 
-export const MessageBubble: React.FC<MessageBubbleProps> = ({
+export const MessageBubble: React.FC<MessageBubbleProps> = React.memo(({
   message,
-  agentsMap,
-  departmentsMap,
-  messagesMap,
+  agent,
+  dept,
+  replyTarget,
+  replySenderName = null,
   compact = false,
 }) => {
-  const {
-    settings,
-    highlightedMessageId,
-    setReplyToMessage,
-    appendMentionToComposer,
-    focusMessage,
-    selectAgent,
-    setError,
-  } = useOfficeStore();
+  const showMessageCost = useOfficeStore((s) => s.settings.showMessageCost);
+  const isHighlighted = useOfficeStore((s) => s.highlightedMessageId === message.id);
 
   const [copied, setCopied] = useState(false);
   const [retrying, setRetrying] = useState(false);
@@ -68,7 +63,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
       setSavedNotice('memory');
       setTimeout(() => setSavedNotice(null), 1600);
     } catch (err) {
-      setError((err as Error).message);
+      useOfficeStore.getState().setError((err as Error).message);
     }
   };
 
@@ -85,7 +80,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
       setSavedNotice('task');
       setTimeout(() => setSavedNotice(null), 1600);
     } catch (err) {
-      setError((err as Error).message);
+      useOfficeStore.getState().setError((err as Error).message);
     }
   };
 
@@ -101,13 +96,12 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
     try {
       await api.retryMessage(message.id);
     } catch (err) {
-      setError((err as Error).message);
+      useOfficeStore.getState().setError((err as Error).message);
     } finally {
       setRetrying(false);
     }
   };
 
-  const isHighlighted = highlightedMessageId === message.id;
   const isErrorReply =
     message.sender_type === 'agent' &&
     (message.content.startsWith('（执行出错：') || message.content.startsWith('（配额已用尽：'));
@@ -121,15 +115,6 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
       </div>
     );
   }
-
-  const agent = message.sender_type === 'agent' ? agentsMap.get(message.sender_id) : undefined;
-  const dept = agent ? departmentsMap.get(agent.department_id) : undefined;
-  const replyTarget = message.reply_to_id ? messagesMap.get(message.reply_to_id) : undefined;
-  const replySenderName = replyTarget
-    ? replyTarget.sender_type === 'user'
-      ? '我'
-      : agentsMap.get(replyTarget.sender_id)?.name || '系统'
-    : null;
 
   if (message.kind === 'approval_card' && message.metadata?.approvalCard) {
     return (
@@ -166,7 +151,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setReplyToMessage(message.id)}
+              onClick={() => useOfficeStore.getState().setReplyToMessage(message.id)}
               className="opacity-0 group-hover:opacity-100 hover:text-gray-700 transition-opacity inline-flex items-center gap-0.5 cursor-pointer"
             >
               <ReplyIcon size={12} /> 引用
@@ -178,7 +163,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
           {replyTarget && (
             <button
               type="button"
-              onClick={() => focusMessage(replyTarget.id)}
+              onClick={() => useOfficeStore.getState().focusMessage(replyTarget.id)}
               className="text-left text-[11px] bg-gray-200/70 hover:bg-gray-200 text-gray-600 px-2.5 py-1 rounded-lg max-w-full truncate cursor-pointer"
             >
               回复 {replySenderName}：{replyTarget.content.slice(0, 48)}
@@ -234,7 +219,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
     >
       <button
         type="button"
-        onClick={() => agent && selectAgent(agent.id)}
+        onClick={() => agent && useOfficeStore.getState().selectAgent(agent.id)}
         className="mt-0.5 cursor-pointer"
         title="查看 Agent 资料"
       >
@@ -251,7 +236,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
           <span
             className="text-xs font-semibold cursor-pointer hover:underline"
             style={{ color: agent?.color || '#111827' }}
-            onClick={() => agent && selectAgent(agent.id)}
+            onClick={() => agent && useOfficeStore.getState().selectAgent(agent.id)}
           >
             {agent?.name || 'Agent'}
           </span>
@@ -267,7 +252,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
             </span>
           )}
           <span className="text-[11px] text-gray-400">{formatTime(message.created_at)}</span>
-          {settings.showMessageCost &&
+          {showMessageCost &&
             typeof message.metadata?.cost === 'number' &&
             message.metadata.cost > 0 && (
               <span className="text-[10px] px-1.5 py-0.5 rounded bg-gray-100 text-gray-500 font-mono">
@@ -286,7 +271,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setReplyToMessage(message.id)}
+              onClick={() => useOfficeStore.getState().setReplyToMessage(message.id)}
               className="text-[11px] text-gray-400 hover:text-gray-700 inline-flex items-center gap-0.5 cursor-pointer"
             >
               <ReplyIcon size={12} /> 引用
@@ -310,7 +295,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
             {agent && (
               <button
                 type="button"
-                onClick={() => appendMentionToComposer(agent.name)}
+                onClick={() => useOfficeStore.getState().appendMentionToComposer(agent.name)}
                 className="text-[11px] text-gray-400 hover:text-gray-700 inline-flex items-center gap-0.5 cursor-pointer"
               >
                 <MentionIcon size={12} /> @TA
@@ -322,7 +307,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
         {replyTarget && (
           <button
             type="button"
-            onClick={() => focusMessage(replyTarget.id)}
+            onClick={() => useOfficeStore.getState().focusMessage(replyTarget.id)}
             className="mb-1.5 block text-left text-[11px] bg-gray-100 hover:bg-gray-200/80 text-gray-600 px-2.5 py-1 rounded-lg border-l-2 border-gray-300 max-w-full truncate cursor-pointer"
           >
             引用 {replySenderName}：{replyTarget.content.slice(0, 60)}
@@ -354,4 +339,4 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
       </div>
     </div>
   );
-};
+});

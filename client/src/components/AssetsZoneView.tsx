@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type {
   AdapterType,
   AgentConfig,
@@ -79,7 +80,27 @@ export const AssetsZoneView: React.FC = () => {
     setShowIconSheet,
     refreshClis,
     setError,
-  } = useOfficeStore();
+  } = useOfficeStore(
+    useShallow((s) => ({
+      assetsViewMode: s.assetsViewMode,
+      studioMode: s.studioMode,
+      studioAgentId: s.studioAgentId,
+      agents: s.agents,
+      departments: s.departments,
+      memories: s.memories,
+      settings: s.settings,
+      discoveredClis: s.discoveredClis,
+      providerKeys: s.providerKeys,
+      activeRoomId: s.activeRoomId,
+      sidebarCollapsed: s.sidebarCollapsed,
+      setAssetsViewMode: s.setAssetsViewMode,
+      openAgentStudio: s.openAgentStudio,
+      setShowSettings: s.setShowSettings,
+      setShowIconSheet: s.setShowIconSheet,
+      refreshClis: s.refreshClis,
+      setError: s.setError,
+    })),
+  );
 
   // ---------------- Agent Studio Form State ----------------
   const editingAgent =

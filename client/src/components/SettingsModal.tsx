@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type { OfficeSettings, ProviderId, SystemInfo } from '@shared/types';
 import { api } from '../api/client';
 import { useOfficeStore, type SettingsSection } from '../store/useOfficeStore';
@@ -49,7 +50,22 @@ export const SettingsModal: React.FC = () => {
     applySnapshot,
     logout,
     setError,
-  } = useOfficeStore();
+  } = useOfficeStore(
+    useShallow((s) => ({
+      showSettings: s.showSettings,
+      settingsSection: s.settingsSection,
+      setShowSettings: s.setShowSettings,
+      setShowIconSheet: s.setShowIconSheet,
+      settings: s.settings,
+      providerKeys: s.providerKeys,
+      discoveredClis: s.discoveredClis,
+      refreshProviderKeys: s.refreshProviderKeys,
+      refreshClis: s.refreshClis,
+      applySnapshot: s.applySnapshot,
+      logout: s.logout,
+      setError: s.setError,
+    })),
+  );
 
   const [section, setSection] = useState<SettingsSection>(settingsSection || 'room');
   const [draft, setDraft] = useState<OfficeSettings>(settings);

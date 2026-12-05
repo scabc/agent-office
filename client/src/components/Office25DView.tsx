@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type { AgentPublic } from '@shared/types';
 import { api } from '../api/client';
 import { OfficeAnimEngine, type AnimStateKind } from '../office/animStateMachine';
@@ -47,15 +48,16 @@ function clamp(n: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, n));
 }
 
-export const Office25DView: React.FC = () => {
+export const Office25DView: React.FC = React.memo(() => {
   const {
     departments,
     agents,
     rooms,
     discussions,
-    messages,
     approvals,
-    settings,
+    animationsEnabled,
+    reduceMotion,
+    defaultOfficeZoom,
     selectedAgentId,
     selectAgent,
     switchRoom,
@@ -67,14 +69,36 @@ export const Office25DView: React.FC = () => {
     showMeetingPopover,
     setShowMeetingPopover,
     setError,
-  } = useOfficeStore();
+  } = useOfficeStore(
+    useShallow((s) => ({
+      departments: s.departments,
+      agents: s.agents,
+      rooms: s.rooms,
+      discussions: s.discussions,
+      approvals: s.approvals,
+      animationsEnabled: s.settings.animationsEnabled,
+      reduceMotion: s.settings.reduceMotion,
+      defaultOfficeZoom: s.settings.defaultOfficeZoom,
+      selectedAgentId: s.selectedAgentId,
+      selectAgent: s.selectAgent,
+      switchRoom: s.switchRoom,
+      setViewMode: s.setViewMode,
+      focusMessage: s.focusMessage,
+      appendMentionToComposer: s.appendMentionToComposer,
+      openApprovalInGovernance: s.openApprovalInGovernance,
+      openAgentStudio: s.openAgentStudio,
+      showMeetingPopover: s.showMeetingPopover,
+      setShowMeetingPopover: s.setShowMeetingPopover,
+      setError: s.setError,
+    })),
+  );
 
   const containerRef = useRef<HTMLElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<OfficeAnimEngine>(new OfficeAnimEngine());
   const initialSyncedRef = useRef(false);
 
-  const [scale, setScale] = useState<number>(settings.defaultOfficeZoom || 2);
+  const [scale, setScale] = useState<number>(defaultOfficeZoom || 2);
   const [userZoomed, setUserZoomed] = useState(false);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [overlayTick, setOverlayTick] = useState(0);
@@ -137,7 +161,7 @@ export const Office25DView: React.FC = () => {
       if (rect.width <= 0 || rect.height <= 0) return;
       const fitW = Math.floor((rect.width + 20) / layout.logicalWidth);
       const fitH = Math.floor((rect.height + 16) / layout.logicalHeight);
-      const cap = settings.defaultOfficeZoom === 1 ? 1 : 3;
+      const cap = defaultOfficeZoom === 1 ? 1 : 3;
       const best = Math.max(MIN_SCALE, Math.min(cap, Math.min(fitW, fitH)));
       setScale(best);
       setPan({ x: 0, y: 0 });
@@ -146,20 +170,29 @@ export const Office25DView: React.FC = () => {
     const ro = new ResizeObserver(updateAutoScale);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [layout.logicalWidth, layout.logicalHeight, userZoomed, settings.defaultOfficeZoom]);
+  }, [layout.logicalWidth, layout.logicalHeight, userZoomed, defaultOfficeZoom]);
 
   const openAgentConversation = useCallback(
     (agent: AgentPublic) => {
       selectAgent(agent.id);
-      const latestAgentMsg = [...messages]
+      const latestAgentMsg = [...useOfficeStore.getState().messages]
         .reverse()
         .find((m) => m.sender_type === 'agent' && m.sender_id === agent.id);
       if (latestAgentMsg) {
         focusMessage(latestAgentMsg.id);
       }
     },
-    [selectAgent, messages, focusMessage],
+    [selectAgent, focusMessage],
   );
+
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+  const selectedAgentIdRef = useRef(selectedAgentId);
+  selectedAgentIdRef.current = selectedAgentId;
+  const animationsEnabledRef = useRef(animationsEnabled);
+  animationsEnabledRef.current = animationsEnabled;
+  const reduceMotionRef = useRef(reduceMotion);
+  reduceMotionRef.current = reduceMotion;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -190,18 +223,27 @@ export const Office25DView: React.FC = () => {
 
       const dt = Math.min(80, Math.max(0, now - lastTime));
       lastTime = now;
+      const currLayout = layoutRef.current;
+      const animOn = animationsEnabledRef.current;
+      const redMotion = reduceMotionRef.current;
 
-      if (settings.animationsEnabled) {
-        engineRef.current.step(settings.reduceMotion ? dt * 0.45 : dt, layout);
+      if (animOn) {
+        engineRef.current.step(redMotion ? dt * 0.45 : dt, currLayout);
         renderOfficeScene(
           ctx,
-          layout,
+          currLayout,
           engineRef.current,
-          { selectedAgentId },
-          settings.reduceMotion ? 0 : now,
+          { selectedAgentId: selectedAgentIdRef.current },
+          redMotion ? 0 : now,
         );
       } else {
-        renderOfficeScene(ctx, layout, engineRef.current, { selectedAgentId }, 0);
+        renderOfficeScene(
+          ctx,
+          currLayout,
+          engineRef.current,
+          { selectedAgentId: selectedAgentIdRef.current },
+          0,
+        );
       }
 
       if (now - lastUiSync >= 140) {
@@ -213,13 +255,13 @@ export const Office25DView: React.FC = () => {
         }
       }
 
-      if (settings.animationsEnabled) {
+      if (animOn) {
         if (engineRef.current.hasActiveMotion()) {
           rafId = requestAnimationFrame(frameLoop);
         } else {
           idleTimerId = window.setTimeout(() => {
             idleTimerId = 0;
-            if (!document.hidden && !rafId) {
+            if (!document.hidden && !rafId && animationsEnabledRef.current) {
               rafId = requestAnimationFrame(frameLoop);
             }
           }, 1000);
@@ -228,7 +270,7 @@ export const Office25DView: React.FC = () => {
     };
 
     wakeLoopRef.current = () => {
-      if (document.hidden || !settings.animationsEnabled) return;
+      if (document.hidden || !animationsEnabledRef.current) return;
       if (idleTimerId) {
         window.clearTimeout(idleTimerId);
         idleTimerId = 0;
@@ -242,12 +284,12 @@ export const Office25DView: React.FC = () => {
     if (!document.hidden) {
       renderOfficeScene(
         ctx,
-        layout,
+        layoutRef.current,
         engineRef.current,
-        { selectedAgentId },
-        settings.animationsEnabled && !settings.reduceMotion ? lastTime : 0,
+        { selectedAgentId: selectedAgentIdRef.current },
+        animationsEnabledRef.current && !reduceMotionRef.current ? lastTime : 0,
       );
-      if (settings.animationsEnabled) {
+      if (animationsEnabledRef.current) {
         rafId = requestAnimationFrame(frameLoop);
       }
     }
@@ -257,7 +299,7 @@ export const Office25DView: React.FC = () => {
         clearScheduled();
       } else {
         lastTime = performance.now();
-        if (!rafId) rafId = requestAnimationFrame(frameLoop);
+        if (!rafId && animationsEnabledRef.current) rafId = requestAnimationFrame(frameLoop);
       }
     };
 
@@ -267,7 +309,24 @@ export const Office25DView: React.FC = () => {
       clearScheduled();
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [layout, selectedAgentId, settings.animationsEnabled, settings.reduceMotion]);
+  }, []);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext('2d');
+    if (ctx && !document.hidden) {
+      renderOfficeScene(
+        ctx,
+        layout,
+        engineRef.current,
+        { selectedAgentId },
+        animationsEnabled && !reduceMotion ? performance.now() : 0,
+      );
+    }
+    if (animationsEnabled) {
+      wakeLoopRef.current?.();
+    }
+  }, [layout, selectedAgentId, animationsEnabled, reduceMotion]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     dragRef.current = {
@@ -820,4 +879,4 @@ export const Office25DView: React.FC = () => {
       </div>
     </section>
   );
-};
+});

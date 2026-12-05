@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { CloseIcon, GridIcon, ICON_SHEET_ITEMS, LogoMarkIcon, type IconSheetEntry } from './icons';
 
@@ -21,7 +22,13 @@ const CATEGORIES: IconSheetEntry['category'][] = [
 ];
 
 export const IconSheetModal: React.FC<{ standalone?: boolean }> = ({ standalone = false }) => {
-  const { showIconSheet, setShowIconSheet, settings } = useOfficeStore();
+  const { showIconSheet, setShowIconSheet, uiTheme } = useOfficeStore(
+    useShallow((s) => ({
+      showIconSheet: s.showIconSheet,
+      setShowIconSheet: s.setShowIconSheet,
+      uiTheme: s.settings.uiTheme,
+    })),
+  );
   const [previewActive, setPreviewActive] = useState(false);
 
   if (!standalone && !showIconSheet) return null;
@@ -55,7 +62,7 @@ export const IconSheetModal: React.FC<{ standalone?: boolean }> = ({ standalone 
             </div>
             <p className="text-xs text-gray-500 mt-0.5">
               统一 24×24 构图网格 · 1.75px 圆头描边 · 2px 光学安全边距 · 零第三方图标库混用 · 当前主题：
-              {settings.uiTheme === 'classic' ? '经典 (Classic)' : '水晶 (Crystal)'}
+              {uiTheme === 'classic' ? '经典 (Classic)' : '水晶 (Crystal)'}
             </p>
           </div>
         </div>

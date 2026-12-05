@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type { TaskItem, TaskPriority, TaskStatus } from '@shared/types';
 import { api } from '../api/client';
 import { useOfficeStore } from '../store/useOfficeStore';
@@ -30,6 +31,26 @@ const PRIORITY_META: Record<TaskPriority, { label: string; cls: string }> = {
   low: { label: '低优', cls: 'bg-slate-50 text-slate-500 border-slate-200' },
 };
 
+const TaskStreamNotice: React.FC<{ agentId: string; agentName?: string }> = React.memo(
+  ({ agentId, agentName }) => {
+    const selectedStream = useOfficeStore((s) =>
+      Object.values(s.streamingBuffers).find((b) => b.agentId === agentId),
+    );
+    if (!selectedStream) return null;
+    return (
+      <div className="rounded-xl bg-blue-50/80 border border-blue-200 p-3 space-y-1">
+        <div className="text-[11px] font-semibold text-blue-800 inline-flex items-center gap-1">
+          <ClockIcon size={12} />
+          <span>{agentName} 正在实时输出…</span>
+        </div>
+        <p className="text-xs text-blue-950 whitespace-pre-wrap line-clamp-5">
+          {selectedStream.text}
+        </p>
+      </div>
+    );
+  },
+);
+
 export const TasksZoneView: React.FC = () => {
   const {
     tasks,
@@ -40,11 +61,24 @@ export const TasksZoneView: React.FC = () => {
     tasksViewMode,
     selectedTaskId,
     sidebarCollapsed,
-    streamingBuffers,
     setSelectedTaskId,
     jumpToRoomMessage,
     setError,
-  } = useOfficeStore();
+  } = useOfficeStore(
+    useShallow((s) => ({
+      tasks: s.tasks,
+      agents: s.agents,
+      departments: s.departments,
+      rooms: s.rooms,
+      activeRoomId: s.activeRoomId,
+      tasksViewMode: s.tasksViewMode,
+      selectedTaskId: s.selectedTaskId,
+      sidebarCollapsed: s.sidebarCollapsed,
+      setSelectedTaskId: s.setSelectedTaskId,
+      jumpToRoomMessage: s.jumpToRoomMessage,
+      setError: s.setError,
+    })),
+  );
 
   const [newTitle, setNewTitle] = useState('');
   const [newDesc, setNewDesc] = useState('');
@@ -80,9 +114,6 @@ export const TasksZoneView: React.FC = () => {
       ? deptMap.get(selectedAssignee.department_id)
       : undefined;
   const selectedRoom = selectedTask ? roomMap.get(selectedTask.room_id) : undefined;
-  const selectedStream = selectedAssignee
-    ? Object.values(streamingBuffers).find((s) => s.agentId === selectedAssignee.id)
-    : undefined;
 
   const handleCreateTask = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -582,16 +613,8 @@ export const TasksZoneView: React.FC = () => {
               </div>
 
               {/* Live Streaming / Error / Deliverable */}
-              {selectedStream && (
-                <div className="rounded-xl bg-blue-50/80 border border-blue-200 p-3 space-y-1">
-                  <div className="text-[11px] font-semibold text-blue-800 inline-flex items-center gap-1">
-                    <ClockIcon size={12} />
-                    <span>{selectedAssignee?.name} 正在实时输出…</span>
-                  </div>
-                  <p className="text-xs text-blue-950 whitespace-pre-wrap line-clamp-5">
-                    {selectedStream.text}
-                  </p>
-                </div>
+              {selectedAssignee && (
+                <TaskStreamNotice agentId={selectedAssignee.id} agentName={selectedAssignee.name} />
               )}
 
               {selectedTask.last_error && (
