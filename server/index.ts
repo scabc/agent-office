@@ -190,7 +190,7 @@ export async function createAppServer(options?: {
   );
   app.use('/api', createAuthRouter(repo, auth, hub, logger));
   app.use('/api', createSettingsRouter(repo, hub, logger, brain));
-  app.use('/api', createDataRouter(repo, backups, hub, logger, orchestrator));
+  app.use('/api', createDataRouter(repo, backups, hub, logger, orchestrator, auth));
   app.use('/api', createRoomRouter(repo, hub, orchestrator));
   app.use('/api', createAgentsRouter(repo, hub, orchestrator));
   app.use('/api', createMessagesRouter(orchestrator, repo, uploads));
@@ -210,7 +210,7 @@ export async function createAppServer(options?: {
 
   const server = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true });
-  hub.attach(wss);
+  hub.attach(wss, auth);
 
   server.on('upgrade', (req, socket, head) => {
     try {
@@ -242,15 +242,20 @@ export async function createAppServer(options?: {
   const addr = server.address();
   actualPort = typeof addr === 'object' && addr ? addr.port : targetPort;
 
-  // Initial daily auto-backup check (skips if DB unchanged) + daily scheduler
-  try {
-    const autoRes = backups.runAutoBackupIfChanged(repo.getDb());
-    if (autoRes.created && autoRes.backup) {
-      logger.log('data.backup_auto', { filename: autoRes.backup.filename });
+  let serverClosed = false;
+  // Defer startup auto-backup off critical startup path so UI / desktop window renders immediately
+  const startupBackupTimer = setTimeout(() => {
+    if (serverClosed) return;
+    try {
+      const autoRes = backups.runAutoBackupIfChanged(repo.getDb());
+      if (autoRes.created && autoRes.backup) {
+        logger.log('data.backup_auto', { filename: autoRes.backup.filename });
+      }
+    } catch {
+      // ignore startup backup errors
     }
-  } catch {
-    // ignore startup backup errors
-  }
+  }, 1500);
+  startupBackupTimer.unref();
 
   const stopBackupSchedule = backups.startDailySchedule(
     () => repo.getDb(),
@@ -261,9 +266,10 @@ export async function createAppServer(options?: {
     },
   );
 
-  // Sweep expired approvals every 15 seconds when timeout is enabled
+  // Sweep expired approvals & expired WS sessions periodically
   const sweepTimer = setInterval(() => {
     void policyGate.sweepExpiredApprovals().catch(() => {});
+    hub.sweepExpiredClients(auth);
   }, 15_000);
   sweepTimer.unref();
 
@@ -287,8 +293,12 @@ export async function createAppServer(options?: {
     port: actualPort,
     bindHost,
     close: async () => {
+      serverClosed = true;
+      clearTimeout(startupBackupTimer);
       clearInterval(sweepTimer);
       stopBackupSchedule();
+      await orchestrator.drainAndAbortAllTurns({ keepPaused: true, timeoutMs: 4000 });
+      await logger.flush();
       for (const client of wss.clients) {
         client.terminate();
       }

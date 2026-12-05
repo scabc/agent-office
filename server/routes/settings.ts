@@ -78,14 +78,14 @@ export function createSettingsRouter(
       res.status(400).json({ error: `未知服务商：${provider}` });
       return;
     }
-    const { apiKey } = req.body as { apiKey?: string };
+    const { apiKey, baseUrl } = req.body as { apiKey?: string; baseUrl?: string };
     if (typeof apiKey !== 'string' || !apiKey.trim()) {
       res.status(400).json({ error: 'API Key 不能为空' });
       return;
     }
 
     const affectedAgentIds = repo.listAgentIdsForProvider(provider);
-    const info = repo.secrets.setProviderKey(provider, apiKey, affectedAgentIds);
+    const info = repo.secrets.setProviderKey(provider, apiKey, affectedAgentIds, baseUrl);
     for (const id of affectedAgentIds) {
       const pub = repo.getAgentPublic(id);
       if (pub) hub.broadcast({ type: 'agent:updated', payload: pub });
@@ -127,18 +127,19 @@ export function createSettingsRouter(
       return;
     }
 
-    if (
-      usedStoredKey &&
-      effectiveKey &&
-      provider !== 'custom' &&
-      baseUrl?.trim() &&
-      !isSafeStoredKeyTargetUrl(baseUrl, meta.defaultBaseUrl, repo.getSettings().brainBaseUrl)
-    ) {
-      res.status(400).json({
-        ok: false,
-        message: '拒绝将已保存的密钥发送至非官方或非本机测试地址，请改用官方默认地址或显式输入测试密钥',
-      });
-      return;
+    if (usedStoredKey && effectiveKey && baseUrl?.trim()) {
+      const isAllowedCustom =
+        provider === 'custom' && Boolean(repo.secrets.resolveProviderKeyForUrl('custom', baseUrl));
+      const isAllowedOfficial =
+        provider !== 'custom' &&
+        isSafeStoredKeyTargetUrl(baseUrl, meta.defaultBaseUrl, undefined, { allowLoopback: true });
+      if (!isAllowedCustom && !isAllowedOfficial) {
+        res.status(400).json({
+          ok: false,
+          message: '拒绝将已保存的密钥发送至非绑定或非官方测试地址，请改用已绑定地址或显式输入测试密钥',
+        });
+        return;
+      }
     }
 
     const adapter = getAdapter(meta.adapterType);

@@ -33,13 +33,45 @@ export const ALL_PROVIDER_IDS: ProviderId[] = [
 ];
 
 interface SecretsFileShape {
-  providers: Partial<Record<ProviderId, { apiKey: string; updatedAt: string }>>;
-  agentKeys: Record<string, { apiKey: string; updatedAt: string }>;
+  providers: Partial<Record<ProviderId, { apiKey: string; boundOrigin?: string; updatedAt: string }>>;
+  agentKeys: Record<string, { apiKey: string; boundOrigin?: string; updatedAt: string }>;
   auth: {
     passwordHash?: string;
     sessionSecret: string;
     sessionEpoch: number;
   };
+}
+
+export function normalizeUrlOrigin(rawUrl?: string): string | null {
+  if (!rawUrl || !rawUrl.trim()) return null;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed.origin.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+export function isLoopbackOrigin(origin: string | null): boolean {
+  if (!origin) return false;
+  try {
+    const host = new URL(origin).hostname.toLowerCase();
+    return host === '127.0.0.1' || host === 'localhost' || host === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
+export function defaultBaseUrlForAdapter(adapterType: AdapterType, baseUrl?: string): string | undefined {
+  const provider = inferProviderId(adapterType, baseUrl);
+  if (provider && provider !== 'custom') {
+    return PROVIDER_META[provider].defaultBaseUrl;
+  }
+  if (adapterType === 'anthropic') return PROVIDER_META.anthropic.defaultBaseUrl;
+  if (adapterType === 'gemini') return PROVIDER_META.gemini.defaultBaseUrl;
+  if (adapterType === 'openai_compat') return PROVIDER_META.openai.defaultBaseUrl;
+  return undefined;
 }
 
 export function maskSecretKey(key?: string): string | undefined {
@@ -66,6 +98,7 @@ export function isSafeStoredKeyTargetUrl(
   targetUrl: string | undefined,
   officialDefaultUrl: string,
   extraAllowedUrl?: string,
+  opts?: { allowLoopback?: boolean },
 ): boolean {
   if (!targetUrl || !targetUrl.trim()) return true;
   let parsed: URL;
@@ -75,8 +108,10 @@ export function isSafeStoredKeyTargetUrl(
     return false;
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-  const host = parsed.hostname.toLowerCase();
-  if (host === '127.0.0.1' || host === 'localhost' || host === '[::1]') return true;
+  if (opts?.allowLoopback !== false) {
+    const host = parsed.hostname.toLowerCase();
+    if (host === '127.0.0.1' || host === 'localhost' || host === '[::1]') return true;
+  }
   try {
     if (parsed.origin === new URL(officialDefaultUrl).origin) return true;
   } catch {
@@ -187,13 +222,21 @@ export class SecretsStore {
     return this.data.providers[provider]?.apiKey;
   }
 
-  setProviderKey(provider: ProviderId, apiKey: string, agentIdsOnProvider: string[] = []): ProviderKeyInfo {
+  setProviderKey(
+    provider: ProviderId,
+    apiKey: string,
+    agentIdsOnProvider: string[] = [],
+    boundUrl?: string,
+  ): ProviderKeyInfo {
     const cleaned = apiKey.trim();
     if (!cleaned) {
       throw new Error('API Key 不能为空');
     }
+    const defaultUrl = provider !== 'custom' ? PROVIDER_META[provider].defaultBaseUrl : undefined;
+    const boundOrigin = normalizeUrlOrigin(boundUrl || defaultUrl) ?? undefined;
     this.data.providers[provider] = {
       apiKey: cleaned,
+      ...(boundOrigin ? { boundOrigin } : {}),
       updatedAt: new Date().toISOString(),
     };
     // Remove per-agent overrides for agents on this provider so the old key is completely gone
@@ -216,12 +259,26 @@ export class SecretsStore {
     return this.data.agentKeys[agentId]?.apiKey;
   }
 
-  setAgentKey(agentId: string, apiKey: string): void {
+  setAgentKey(agentId: string, apiKey: string, boundUrl?: string): void {
     const cleaned = apiKey.trim();
     if (!cleaned) return;
+    const boundOrigin = normalizeUrlOrigin(boundUrl) ?? undefined;
     this.data.agentKeys[agentId] = {
       apiKey: cleaned,
+      ...(boundOrigin ? { boundOrigin } : {}),
       updatedAt: new Date().toISOString(),
+    };
+    this.persist();
+  }
+
+  backfillAgentKeyOrigin(agentId: string, boundUrl?: string): void {
+    const existing = this.data.agentKeys[agentId];
+    if (!existing || existing.boundOrigin) return;
+    const origin = normalizeUrlOrigin(boundUrl);
+    if (!origin) return;
+    this.data.agentKeys[agentId] = {
+      ...existing,
+      boundOrigin: origin,
     };
     this.persist();
   }
@@ -233,12 +290,61 @@ export class SecretsStore {
     }
   }
 
-  resolveAgentKey(agentId: string, adapterType: AdapterType, baseUrl?: string): string | undefined {
-    const direct = this.data.agentKeys[agentId]?.apiKey;
-    if (direct && direct.trim()) return direct.trim();
+  resolveProviderKeyForUrl(
+    provider: ProviderId,
+    targetUrl?: string,
+    opts?: { allowLoopback?: boolean },
+  ): string | undefined {
+    const rec = this.data.providers[provider];
+    const key = rec?.apiKey?.trim();
+    if (!key) return undefined;
+
+    const fallbackUrl = PROVIDER_META[provider]?.defaultBaseUrl;
+    const effectiveUrl = targetUrl?.trim() || fallbackUrl;
+    const targetOrigin = normalizeUrlOrigin(effectiveUrl);
+
+    if (provider === 'custom') {
+      if (rec?.boundOrigin) {
+        return targetOrigin && targetOrigin === rec.boundOrigin ? key : undefined;
+      }
+      return isLoopbackOrigin(targetOrigin) ? key : undefined;
+    }
+
+    if (!targetUrl?.trim()) return key;
+    return isSafeStoredKeyTargetUrl(targetUrl, fallbackUrl, undefined, {
+      allowLoopback: opts?.allowLoopback ?? false,
+    })
+      ? key
+      : undefined;
+  }
+
+  resolveAgentKey(
+    agentId: string,
+    adapterType: AdapterType,
+    baseUrl?: string,
+  ): string | undefined {
+    if (adapterType === 'local_cli' || adapterType === 'mock' || adapterType === 'mcp' || adapterType === 'webhook') {
+      return undefined;
+    }
+    const effectiveTargetUrl = baseUrl?.trim() || defaultBaseUrlForAdapter(adapterType, baseUrl);
+    const targetOrigin = normalizeUrlOrigin(effectiveTargetUrl);
+
+    const directRec = this.data.agentKeys[agentId];
+    const direct = directRec?.apiKey?.trim();
+    if (direct) {
+      if (directRec?.boundOrigin) {
+        return targetOrigin && targetOrigin === directRec.boundOrigin ? direct : undefined;
+      }
+      const fallbackUrl = defaultBaseUrlForAdapter(adapterType, baseUrl) || '';
+      if (isSafeStoredKeyTargetUrl(baseUrl, fallbackUrl, undefined, { allowLoopback: false })) {
+        return direct;
+      }
+      return undefined;
+    }
+
     const provider = inferProviderId(adapterType, baseUrl);
     if (!provider) return undefined;
-    return this.data.providers[provider]?.apiKey;
+    return this.resolveProviderKeyForUrl(provider, baseUrl, { allowLoopback: false });
   }
 
   getPasswordHash(): string | undefined {

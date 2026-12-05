@@ -20,11 +20,8 @@ const DiscussionStreams: React.FC<{
   discussionId: string;
   agentsMap: Map<string, AgentPublic>;
 }> = React.memo(({ discussionId, agentsMap }) => {
-  const streamingBuffers = useOfficeStore((s) => s.streamingBuffers);
-  const streamingText = Object.values(streamingBuffers).filter(
-    (sb) => sb.discussionId === discussionId,
-  );
-  if (streamingText.length === 0) return null;
+  const streamingText = useOfficeStore((s) => s.discussionStreams[discussionId]);
+  if (!streamingText || streamingText.length === 0) return null;
   return (
     <>
       {streamingText.map((sb) => {
@@ -77,7 +74,7 @@ export const DiscussionCollapseCard: React.FC<DiscussionCollapseCardProps> = Rea
     <div className="ao-surface-card my-2 overflow-hidden transition-all border-indigo-200/75">
       {/* Calm clickable Swarm-style summary header */}
       <div
-        onClick={() => useOfficeStore.getState().toggleDiscussionExpanded(discussion.id)}
+        onClick={() => useOfficeStore.getState().toggleDiscussionExpanded(discussion.id, defaultExpanded)}
         className="px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer hover:bg-indigo-50/45 transition-colors select-none"
       >
         <div className="flex items-center gap-2.5 min-w-0 flex-1">

@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import type {
   AgentTraceStep,
   CliDiagnosticMeta,
@@ -46,6 +47,19 @@ function sanitizeArgsForDiagnostic(args: string[]): string {
     .map((a) => (a.length > 80 ? `<prompt:${a.length} chars>` : a))
     .join(' ')
     .slice(0, 260);
+}
+
+export function isCliInvalidSessionError(err: unknown): boolean {
+  const parts: string[] = [];
+  if (err instanceof Error) parts.push(err.message);
+  if (err instanceof CliExecutionError && err.diagnostic.stderrSnippet) {
+    parts.push(err.diagnostic.stderrSnippet);
+  }
+  const combined = parts.join('\n');
+  if (!combined) return false;
+  return /session[^\n]*(?:not found|invalid|expired|unknown|does not exist|missing|no longer)|(?:invalid|expired|unknown|missing)\s+session|could not find (?:session|conversation|thread)|no conversation found|thread[^\n]*(?:not found|missing|expired)|cannot resume|failed to resume/i.test(
+    combined,
+  );
 }
 
 const BLOCKED_ENV_KEYS = new Set([
@@ -326,10 +340,11 @@ export class LocalCliAdapter implements AgentAdapter {
         });
         resumedOk = true;
       } catch (err) {
-        if (ctx.signal?.aborted) {
+        if (ctx.signal?.aborted || !isCliInvalidSessionError(err)) {
           throw err;
         }
         sessionInvalidated = true;
+        ctx.onSessionInvalidated?.();
         ctx.onTrace?.({
           id: `session-reset-${Date.now()}`,
           kind: 'status',
@@ -402,6 +417,8 @@ export class LocalCliAdapter implements AgentAdapter {
       let stdoutBytes = 0;
       let stderrBytes = 0;
       let stdoutTruncated = false;
+      const stdoutDecoder = new StringDecoder('utf8');
+      const stderrDecoder = new StringDecoder('utf8');
       let settled = false;
       let suppressChunks = false;
       let cancelReason: Error | null = null;
@@ -493,11 +510,18 @@ export class LocalCliAdapter implements AgentAdapter {
         const remaining = MAX_OUTPUT_BYTES - stdoutBytes;
         if (remaining > 0) {
           const slice = buf.length > remaining ? buf.subarray(0, remaining) : buf;
-          const str = slice.toString('utf8');
-          stdout += str;
           stdoutBytes += slice.length;
-          onChunk?.(str);
+          const str = stdoutDecoder.write(slice);
+          if (str) {
+            stdout += str;
+            onChunk?.(str);
+          }
           if (buf.length > remaining && !stdoutTruncated) {
+            const tail = stdoutDecoder.end();
+            if (tail) {
+              stdout += tail;
+              onChunk?.(tail);
+            }
             stdoutTruncated = true;
             stdout += '\n…（输出超过 512KB 上限，已截断）';
           }
@@ -508,8 +532,9 @@ export class LocalCliAdapter implements AgentAdapter {
         const remaining = MAX_OUTPUT_BYTES - stderrBytes;
         if (remaining > 0) {
           const slice = buf.length > remaining ? buf.subarray(0, remaining) : buf;
-          stderr += slice.toString('utf8');
           stderrBytes += slice.length;
+          const str = stderrDecoder.write(slice);
+          if (str) stderr += str;
         }
       });
 
@@ -530,6 +555,17 @@ export class LocalCliAdapter implements AgentAdapter {
         if (settled) return;
         settled = true;
         cleanupTimers();
+        if (!stdoutTruncated) {
+          const stdoutTail = stdoutDecoder.end();
+          if (stdoutTail) {
+            stdout += stdoutTail;
+            if (!suppressChunks) onChunk?.(stdoutTail);
+          }
+        }
+        const stderrTail = stderrDecoder.end();
+        if (stderrTail) {
+          stderr += stderrTail;
+        }
         if (cancelReason) {
           reject(cancelReason);
           return;
@@ -558,10 +594,14 @@ export class LocalCliAdapter implements AgentAdapter {
         }
       });
 
+      child.stdin.on('error', () => {
+        // Ignore EPIPE / premature stdin close from fast-exiting child
+      });
       if (stdinPayload !== null) {
-        child.stdin.write(stdinPayload, 'utf8');
+        child.stdin.end(stdinPayload, 'utf8');
+      } else {
+        child.stdin.end();
       }
-      child.stdin.end();
     });
   }
 

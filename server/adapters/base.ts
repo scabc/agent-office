@@ -38,6 +38,7 @@ export interface TurnContext {
   resumeSessionId?: string;
   onDelta?: (delta: string) => void;
   onTrace?: (step: AgentTraceStep) => void;
+  onSessionInvalidated?: () => void;
 }
 
 export interface TurnResult {

@@ -92,6 +92,320 @@ const PLANT_RAMP = makeRamp(PALETTE.plantGreen);
 const POT_RAMP = makeRamp(PALETTE.pot);
 const WALL_RAMP = makeRamp(PALETTE.wall);
 
+let staticBackdropCacheEnabled = true;
+let cachedBackdropLayoutSig = '';
+const backdropCanvasCache = new Map<string, HTMLCanvasElement>();
+
+export function setRendererStaticCacheEnabled(enabled: boolean): void {
+  staticBackdropCacheEnabled = enabled;
+}
+
+export function clearRendererCaches(): void {
+  cachedBackdropLayoutSig = '';
+  backdropCanvasCache.clear();
+}
+
+function buildLayoutSignature(layout: OfficeLayout): string {
+  const zoneSig = layout.zones.map((z) => `${z.u},${z.v},${z.w},${z.d},${z.accent}`).join(';');
+  const decorSig = layout.wallDecors.map((d) => `${d.kind}:${d.pos.x},${d.pos.y}`).join(';');
+  const daylightSig = Array.from(layout.daylightTiles).sort().join(',');
+  const lampSig = Array.from(layout.lampGlowTiles).sort().join(',');
+  const mr = layout.meetingRoom;
+  return [
+    layout.logicalWidth,
+    layout.logicalHeight,
+    layout.originX,
+    layout.originY,
+    layout.gridW,
+    layout.gridD,
+    layout.door.pos.x,
+    layout.door.pos.y,
+    layout.lounge.u,
+    layout.lounge.v,
+    layout.approvalCorner.u,
+    layout.approvalCorner.v,
+    mr.u,
+    mr.v,
+    mr.w,
+    mr.d,
+    mr.doorGapV,
+    decorSig,
+    daylightSig,
+    lampSig,
+    zoneSig,
+  ].join('|');
+}
+
+export function renderStaticBackdrop(
+  ctx: CanvasRenderingContext2D,
+  layout: OfficeLayout,
+  mrActive: boolean,
+  doorOpen: boolean,
+): void {
+  const { originX, originY, gridW, gridD, zones, wallDecors, meetingRoom } = layout;
+
+  // 1. Back walls with baseboard trim
+  for (let u = 0; u < gridW; u++) {
+    const pt = gridToIso(u, 0, originX, originY);
+    drawSprite(
+      ctx,
+      SPRITE_WALL_RIGHT,
+      {
+        W: WALL_RAMP.base,
+        L: WALL_RAMP.light,
+        E: PALETTE.wallEdge,
+        B: shadeHex(PALETTE.wallEdge, 0.85),
+        O: shadeHex(PALETTE.wallEdge, 0.65),
+      },
+      pt.x,
+      pt.y - 30,
+    );
+  }
+  for (let v = 0; v < gridD; v++) {
+    const pt = gridToIso(0, v, originX, originY);
+    drawSprite(
+      ctx,
+      SPRITE_WALL_LEFT,
+      {
+        W: shadeHex(PALETTE.wall, 0.96),
+        L: WALL_RAMP.base,
+        E: PALETTE.wallEdge,
+        B: shadeHex(PALETTE.wallEdge, 0.82),
+        O: shadeHex(PALETTE.wallEdge, 0.62),
+      },
+      pt.x - HALF_W,
+      pt.y - 30,
+    );
+  }
+
+  // 2. Wall decor + Entrance Door
+  for (const dec of wallDecors) {
+    if (dec.kind === 'window') {
+      drawSprite(
+        ctx,
+        SPRITE_WINDOW_RIGHT,
+        {
+          O: WOOD_RAMP.outline,
+          E: PALETTE.deskEdge,
+          G: PALETTE.glass,
+          g: '#DCF2FA',
+        },
+        dec.pos.x,
+        dec.pos.y,
+      );
+    } else if (dec.kind === 'whiteboard') {
+      drawSprite(
+        ctx,
+        SPRITE_WHITEBOARD,
+        {
+          O: CHAIR_RAMP.outline,
+          E: PALETTE.chair,
+          W: '#FFFFFF',
+          B: PALETTE.deptEng,
+          R: PALETTE.deptDesign,
+          G: PALETTE.deptOps,
+        },
+        dec.pos.x,
+        dec.pos.y,
+      );
+    } else if (dec.kind === 'clock') {
+      drawSprite(
+        ctx,
+        SPRITE_WALL_CLOCK,
+        { O: CHAIR_RAMP.outline, B: PALETTE.chair, W: '#FFFFFF' },
+        dec.pos.x,
+        dec.pos.y,
+      );
+    } else if (dec.kind === 'poster_a') {
+      drawSprite(
+        ctx,
+        SPRITE_POSTER_A,
+        {
+          O: WOOD_RAMP.outline,
+          F: PALETTE.deskWood,
+          W: PALETTE.wall,
+          A: PALETTE.deptDesign,
+          B: PALETTE.deptEng,
+        },
+        dec.pos.x,
+        dec.pos.y,
+      );
+    } else if (dec.kind === 'poster_b') {
+      drawSprite(
+        ctx,
+        SPRITE_POSTER_B,
+        {
+          O: WOOD_RAMP.outline,
+          F: PALETTE.deskWood,
+          W: PALETTE.wall,
+          A: PALETTE.deptOps,
+          C: PALETTE.deptEng,
+        },
+        dec.pos.x,
+        dec.pos.y,
+      );
+    } else if (dec.kind === 'calendar') {
+      drawSprite(
+        ctx,
+        SPRITE_CALENDAR_BOARD,
+        {
+          O: CHAIR_RAMP.outline,
+          W: '#FFFFFF',
+          L: PALETTE.wallEdge,
+          A: PALETTE.deptOps,
+          G: PALETTE.deptDesign,
+        },
+        dec.pos.x,
+        dec.pos.y,
+      );
+    }
+  }
+
+  drawSprite(
+    ctx,
+    doorOpen ? SPRITE_DOOR_OPEN : SPRITE_DOOR_CLOSED,
+    {
+      O: WOOD_RAMP.outline,
+      E: PALETTE.deskEdge,
+      W: PALETTE.deskWood,
+      S: WOOD_RAMP.shadow,
+      G: PALETTE.glass,
+      H: '#FBBF24',
+      I: '#2B303A',
+    },
+    layout.door.pos.x,
+    layout.door.pos.y,
+  );
+
+  // 3. Isometric 32x16 floor tiles (deterministic tone variation, daylight, lamp glow, zone wash, meeting rug)
+  const mrEdgeColor = mrActive ? PALETTE.glassEdgeBright : PALETTE.glassEdge;
+
+  for (let u = 0; u < gridW; u++) {
+    for (let v = 0; v < gridD; v++) {
+      const pt = gridToIso(u, v, originX, originY);
+      const checker = (u + v) % 2 === 0;
+      const baseFloor = tileToneVariant(u, v, checker ? PALETTE.floorLight : PALETTE.floorShade);
+      const grainFloor = tileToneVariant(u + 1, v, checker ? PALETTE.floorShade : PALETTE.floorLight);
+
+      const zone = findZoneAt(u, v, zones);
+      const inMr = isInMeetingRoom(u, v, layout);
+      const inLounge = !zone && !inMr && isInLounge(u, v, layout);
+      const inApproval = !zone && !inMr && !inLounge && isInApprovalCorner(u, v, layout);
+
+      let fill: string = baseFloor;
+      let grain: string = grainFloor;
+      let rimN: string = baseFloor;
+      let rimE: string = baseFloor;
+      let rimW: string = baseFloor;
+      let rimS: string = baseFloor;
+
+      if (zone) {
+        fill = mixHex(baseFloor, zone.accent, 0.16);
+        grain = mixHex(grainFloor, zone.accent, 0.16);
+        rimN = u === zone.u ? zone.accent : fill;
+        rimE = v === zone.v ? zone.accent : fill;
+        rimW = v === zone.v + zone.d - 1 ? zone.accent : fill;
+        rimS = u === zone.u + zone.w - 1 ? zone.accent : fill;
+      } else if (inMr) {
+        fill = mixHex(baseFloor, PALETTE.glass, 0.24);
+        grain = mixHex(grainFloor, PALETTE.glass, 0.24);
+        rimN = u === meetingRoom.u && v !== meetingRoom.doorGapV ? mrEdgeColor : fill;
+        rimE = v === meetingRoom.v ? mrEdgeColor : fill;
+        rimW = v === meetingRoom.v + meetingRoom.d - 1 ? mrEdgeColor : fill;
+        rimS = u === meetingRoom.u + meetingRoom.w - 1 ? mrEdgeColor : fill;
+      } else if (inLounge) {
+        const loungeAccent = '#65A38A';
+        fill = mixHex(baseFloor, loungeAccent, 0.14);
+        grain = mixHex(grainFloor, loungeAccent, 0.14);
+        rimN = u === layout.lounge.u ? loungeAccent : fill;
+        rimE = v === layout.lounge.v ? loungeAccent : fill;
+        rimW = v === layout.lounge.v + layout.lounge.d - 1 ? loungeAccent : fill;
+        rimS = u === layout.lounge.u + layout.lounge.w - 1 ? loungeAccent : fill;
+      } else if (inApproval) {
+        const approvalAccent = '#D97706';
+        fill = mixHex(baseFloor, approvalAccent, 0.14);
+        grain = mixHex(grainFloor, approvalAccent, 0.14);
+        rimN = u === layout.approvalCorner.u ? approvalAccent : fill;
+        rimE = v === layout.approvalCorner.v ? approvalAccent : fill;
+        rimW = v === layout.approvalCorner.v + layout.approvalCorner.d - 1 ? approvalAccent : fill;
+        rimS = u === layout.approvalCorner.u + layout.approvalCorner.w - 1 ? approvalAccent : fill;
+      }
+
+      drawSprite(
+        ctx,
+        SPRITE_FLOOR_TILE,
+        { f: fill, g: grain, n: rimN, e: rimE, w: rimW, s: rimS },
+        pt.x - HALF_W,
+        pt.y,
+      );
+
+      const key = tileKey(u, v);
+      if (layout.daylightTiles.has(key)) {
+        drawSprite(ctx, SPRITE_DAYLIGHT_TILE, { L: '#FAF8F2' }, pt.x - HALF_W, pt.y, { alpha: 0.48 });
+      }
+      if (layout.lampGlowTiles.has(key)) {
+        drawSprite(ctx, SPRITE_LAMP_GLOW_TILE, { Y: '#FDE68A' }, pt.x - HALF_W, pt.y, { alpha: 0.22 });
+      }
+      if (isOnMeetingRug(u, v, layout)) {
+        drawSprite(
+          ctx,
+          SPRITE_MEETING_RUG_TILE,
+          { R: PALETTE.glassEdge, r: '#C8E1EB', f: '#DDEAF0' },
+          pt.x - HALF_W,
+          pt.y,
+          { alpha: 0.85 },
+        );
+      }
+    }
+  }
+
+  // Front floor slab skirt edge
+  for (let u = 0; u < gridW; u++) {
+    const pt = gridToIso(u, gridD, originX, originY);
+    drawSprite(
+      ctx,
+      SPRITE_SLAB_LEFT,
+      { L: PALETTE.wall, S: PALETTE.wallEdge, O: shadeHex(PALETTE.wallEdge, 0.72) },
+      pt.x,
+      pt.y,
+    );
+  }
+  for (let v = 0; v < gridD; v++) {
+    const pt = gridToIso(gridW, v, originX, originY);
+    drawSprite(
+      ctx,
+      SPRITE_SLAB_RIGHT,
+      { L: PALETTE.wallEdge, S: shadeHex(PALETTE.wallEdge, 0.85), O: shadeHex(PALETTE.wallEdge, 0.62) },
+      pt.x - HALF_W,
+      pt.y,
+    );
+  }
+
+  // 4. Meeting room back glass walls (leave doorway gap open on u=mr.u, v=doorGapV)
+  const glassFrameShadow = shadeHex(mrEdgeColor, 0.78);
+  for (let i = 0; i < meetingRoom.w; i++) {
+    const pt = gridToIso(meetingRoom.u + i, meetingRoom.v, originX, originY);
+    drawSprite(
+      ctx,
+      SPRITE_GLASS_WALL_RIGHT,
+      { g: PALETTE.glass, e: mrEdgeColor, E: glassFrameShadow },
+      pt.x,
+      pt.y - 30,
+    );
+  }
+  for (let j = 0; j < meetingRoom.d; j++) {
+    if (meetingRoom.v + j === meetingRoom.doorGapV) continue;
+    const pt = gridToIso(meetingRoom.u, meetingRoom.v + j, originX, originY);
+    drawSprite(
+      ctx,
+      SPRITE_GLASS_WALL_LEFT,
+      { g: PALETTE.glass, e: mrEdgeColor, E: glassFrameShadow },
+      pt.x - HALF_W,
+      pt.y - 30,
+    );
+  }
+}
+
 function findZoneAt(u: number, v: number, zones: ZoneLayout[]): ZoneLayout | undefined {
   return zones.find((z) => u >= z.u && u < z.u + z.w && v >= z.v && v < z.v + z.d);
 }
@@ -518,269 +832,44 @@ export function renderOfficeScene(
   const approvalAlpha = approvalPhase === 2 ? 0.65 : 1;
   const approvalOffsetY = approvalPhase === 1 || approvalPhase === 2 ? -1 : 0;
 
-  const { originX, originY, gridW, gridD, zones, desks, props, wallDecors, meetingRoom } = layout;
-
-  // 1. Back walls with baseboard trim
-  for (let u = 0; u < gridW; u++) {
-    const pt = gridToIso(u, 0, originX, originY);
-    drawSprite(
-      ctx,
-      SPRITE_WALL_RIGHT,
-      {
-        W: WALL_RAMP.base,
-        L: WALL_RAMP.light,
-        E: PALETTE.wallEdge,
-        B: shadeHex(PALETTE.wallEdge, 0.85),
-        O: shadeHex(PALETTE.wallEdge, 0.65),
-      },
-      pt.x,
-      pt.y - 30,
-    );
-  }
-  for (let v = 0; v < gridD; v++) {
-    const pt = gridToIso(0, v, originX, originY);
-    drawSprite(
-      ctx,
-      SPRITE_WALL_LEFT,
-      {
-        W: shadeHex(PALETTE.wall, 0.96),
-        L: WALL_RAMP.base,
-        E: PALETTE.wallEdge,
-        B: shadeHex(PALETTE.wallEdge, 0.82),
-        O: shadeHex(PALETTE.wallEdge, 0.62),
-      },
-      pt.x - HALF_W,
-      pt.y - 30,
-    );
-  }
-
-  // 2. Wall decor + Entrance Door
-  for (const dec of wallDecors) {
-    if (dec.kind === 'window') {
-      drawSprite(
-        ctx,
-        SPRITE_WINDOW_RIGHT,
-        {
-          O: WOOD_RAMP.outline,
-          E: PALETTE.deskEdge,
-          G: PALETTE.glass,
-          g: '#DCF2FA',
-        },
-        dec.pos.x,
-        dec.pos.y,
-      );
-    } else if (dec.kind === 'whiteboard') {
-      drawSprite(
-        ctx,
-        SPRITE_WHITEBOARD,
-        {
-          O: CHAIR_RAMP.outline,
-          E: PALETTE.chair,
-          W: '#FFFFFF',
-          B: PALETTE.deptEng,
-          R: PALETTE.deptDesign,
-          G: PALETTE.deptOps,
-        },
-        dec.pos.x,
-        dec.pos.y,
-      );
-    } else if (dec.kind === 'clock') {
-      drawSprite(
-        ctx,
-        SPRITE_WALL_CLOCK,
-        { O: CHAIR_RAMP.outline, B: PALETTE.chair, W: '#FFFFFF' },
-        dec.pos.x,
-        dec.pos.y,
-      );
-    } else if (dec.kind === 'poster_a') {
-      drawSprite(
-        ctx,
-        SPRITE_POSTER_A,
-        {
-          O: WOOD_RAMP.outline,
-          F: PALETTE.deskWood,
-          W: PALETTE.wall,
-          A: PALETTE.deptDesign,
-          B: PALETTE.deptEng,
-        },
-        dec.pos.x,
-        dec.pos.y,
-      );
-    } else if (dec.kind === 'poster_b') {
-      drawSprite(
-        ctx,
-        SPRITE_POSTER_B,
-        {
-          O: WOOD_RAMP.outline,
-          F: PALETTE.deskWood,
-          W: PALETTE.wall,
-          A: PALETTE.deptOps,
-          C: PALETTE.deptEng,
-        },
-        dec.pos.x,
-        dec.pos.y,
-      );
-    } else if (dec.kind === 'calendar') {
-      drawSprite(
-        ctx,
-        SPRITE_CALENDAR_BOARD,
-        {
-          O: CHAIR_RAMP.outline,
-          W: '#FFFFFF',
-          L: PALETTE.wallEdge,
-          A: PALETTE.deptOps,
-          G: PALETTE.deptDesign,
-        },
-        dec.pos.x,
-        dec.pos.y,
-      );
-    }
-  }
-
-  const doorOpen = engine.isDoorOpen(layout);
-  drawSprite(
-    ctx,
-    doorOpen ? SPRITE_DOOR_OPEN : SPRITE_DOOR_CLOSED,
-    {
-      O: WOOD_RAMP.outline,
-      E: PALETTE.deskEdge,
-      W: PALETTE.deskWood,
-      S: WOOD_RAMP.shadow,
-      G: PALETTE.glass,
-      H: '#FBBF24',
-      I: '#2B303A',
-    },
-    layout.door.pos.x,
-    layout.door.pos.y,
-  );
-
-  // 3. Isometric 32x16 floor tiles (deterministic tone variation, daylight, lamp glow, zone wash, meeting rug)
+  const { originX, originY, desks, props, meetingRoom } = layout;
   const mrActive = meetingRoom.inUse || engine.isMeetingActive();
   const mrEdgeColor = mrActive ? PALETTE.glassEdgeBright : PALETTE.glassEdge;
+  const glassFrameShadow = shadeHex(mrEdgeColor, 0.78);
+  const doorOpen = engine.isDoorOpen(layout);
 
-  for (let u = 0; u < gridW; u++) {
-    for (let v = 0; v < gridD; v++) {
-      const pt = gridToIso(u, v, originX, originY);
-      const checker = (u + v) % 2 === 0;
-      const baseFloor = tileToneVariant(u, v, checker ? PALETTE.floorLight : PALETTE.floorShade);
-      const grainFloor = tileToneVariant(u + 1, v, checker ? PALETTE.floorShade : PALETTE.floorLight);
-
-      const zone = findZoneAt(u, v, zones);
-      const inMr = isInMeetingRoom(u, v, layout);
-      const inLounge = !zone && !inMr && isInLounge(u, v, layout);
-      const inApproval = !zone && !inMr && !inLounge && isInApprovalCorner(u, v, layout);
-
-      let fill: string = baseFloor;
-      let grain: string = grainFloor;
-      let rimN: string = baseFloor;
-      let rimE: string = baseFloor;
-      let rimW: string = baseFloor;
-      let rimS: string = baseFloor;
-
-      if (zone) {
-        fill = mixHex(baseFloor, zone.accent, 0.16);
-        grain = mixHex(grainFloor, zone.accent, 0.16);
-        rimN = u === zone.u ? zone.accent : fill;
-        rimE = v === zone.v ? zone.accent : fill;
-        rimW = v === zone.v + zone.d - 1 ? zone.accent : fill;
-        rimS = u === zone.u + zone.w - 1 ? zone.accent : fill;
-      } else if (inMr) {
-        fill = mixHex(baseFloor, PALETTE.glass, 0.24);
-        grain = mixHex(grainFloor, PALETTE.glass, 0.24);
-        rimN = u === meetingRoom.u && v !== meetingRoom.doorGapV ? mrEdgeColor : fill;
-        rimE = v === meetingRoom.v ? mrEdgeColor : fill;
-        rimW = v === meetingRoom.v + meetingRoom.d - 1 ? mrEdgeColor : fill;
-        rimS = u === meetingRoom.u + meetingRoom.w - 1 ? mrEdgeColor : fill;
-      } else if (inLounge) {
-        const loungeAccent = '#65A38A';
-        fill = mixHex(baseFloor, loungeAccent, 0.14);
-        grain = mixHex(grainFloor, loungeAccent, 0.14);
-        rimN = u === layout.lounge.u ? loungeAccent : fill;
-        rimE = v === layout.lounge.v ? loungeAccent : fill;
-        rimW = v === layout.lounge.v + layout.lounge.d - 1 ? loungeAccent : fill;
-        rimS = u === layout.lounge.u + layout.lounge.w - 1 ? loungeAccent : fill;
-      } else if (inApproval) {
-        const approvalAccent = '#D97706';
-        fill = mixHex(baseFloor, approvalAccent, 0.14);
-        grain = mixHex(grainFloor, approvalAccent, 0.14);
-        rimN = u === layout.approvalCorner.u ? approvalAccent : fill;
-        rimE = v === layout.approvalCorner.v ? approvalAccent : fill;
-        rimW = v === layout.approvalCorner.v + layout.approvalCorner.d - 1 ? approvalAccent : fill;
-        rimS = u === layout.approvalCorner.u + layout.approvalCorner.w - 1 ? approvalAccent : fill;
+  let usedOffscreenBackdrop = false;
+  if (staticBackdropCacheEnabled && typeof document !== 'undefined') {
+    const layoutSig = buildLayoutSignature(layout);
+    if (layoutSig !== cachedBackdropLayoutSig) {
+      cachedBackdropLayoutSig = layoutSig;
+      backdropCanvasCache.clear();
+    }
+    const stateKey = `${mrActive ? 1 : 0}:${doorOpen ? 1 : 0}`;
+    let staticCanvas = backdropCanvasCache.get(stateKey);
+    if (!staticCanvas) {
+      const created = document.createElement('canvas');
+      created.width = layout.logicalWidth;
+      created.height = layout.logicalHeight;
+      const offCtx = created.getContext('2d');
+      if (offCtx) {
+        offCtx.imageSmoothingEnabled = false;
+        renderStaticBackdrop(offCtx, layout, mrActive, doorOpen);
+        if (backdropCanvasCache.size >= 4) {
+          backdropCanvasCache.clear();
+        }
+        backdropCanvasCache.set(stateKey, created);
+        staticCanvas = created;
       }
-
-      drawSprite(
-        ctx,
-        SPRITE_FLOOR_TILE,
-        { f: fill, g: grain, n: rimN, e: rimE, w: rimW, s: rimS },
-        pt.x - HALF_W,
-        pt.y,
-      );
-
-      const key = tileKey(u, v);
-      if (layout.daylightTiles.has(key)) {
-        drawSprite(ctx, SPRITE_DAYLIGHT_TILE, { L: '#FAF8F2' }, pt.x - HALF_W, pt.y, { alpha: 0.48 });
-      }
-      if (layout.lampGlowTiles.has(key)) {
-        drawSprite(ctx, SPRITE_LAMP_GLOW_TILE, { Y: '#FDE68A' }, pt.x - HALF_W, pt.y, { alpha: 0.22 });
-      }
-      if (isOnMeetingRug(u, v, layout)) {
-        drawSprite(
-          ctx,
-          SPRITE_MEETING_RUG_TILE,
-          { R: PALETTE.glassEdge, r: '#C8E1EB', f: '#DDEAF0' },
-          pt.x - HALF_W,
-          pt.y,
-          { alpha: 0.85 },
-        );
-      }
+    }
+    if (staticCanvas) {
+      ctx.drawImage(staticCanvas, 0, 0);
+      usedOffscreenBackdrop = true;
     }
   }
 
-  // Front floor slab skirt edge
-  for (let u = 0; u < gridW; u++) {
-    const pt = gridToIso(u, gridD, originX, originY);
-    drawSprite(
-      ctx,
-      SPRITE_SLAB_LEFT,
-      { L: PALETTE.wall, S: PALETTE.wallEdge, O: shadeHex(PALETTE.wallEdge, 0.72) },
-      pt.x,
-      pt.y,
-    );
-  }
-  for (let v = 0; v < gridD; v++) {
-    const pt = gridToIso(gridW, v, originX, originY);
-    drawSprite(
-      ctx,
-      SPRITE_SLAB_RIGHT,
-      { L: PALETTE.wallEdge, S: shadeHex(PALETTE.wallEdge, 0.85), O: shadeHex(PALETTE.wallEdge, 0.62) },
-      pt.x - HALF_W,
-      pt.y,
-    );
-  }
-
-  // 4. Meeting room back glass walls (leave doorway gap open on u=mr.u, v=doorGapV)
-  const glassFrameShadow = shadeHex(mrEdgeColor, 0.78);
-  for (let i = 0; i < meetingRoom.w; i++) {
-    const pt = gridToIso(meetingRoom.u + i, meetingRoom.v, originX, originY);
-    drawSprite(
-      ctx,
-      SPRITE_GLASS_WALL_RIGHT,
-      { g: PALETTE.glass, e: mrEdgeColor, E: glassFrameShadow },
-      pt.x,
-      pt.y - 30,
-    );
-  }
-  for (let j = 0; j < meetingRoom.d; j++) {
-    if (meetingRoom.v + j === meetingRoom.doorGapV) continue;
-    const pt = gridToIso(meetingRoom.u, meetingRoom.v + j, originX, originY);
-    drawSprite(
-      ctx,
-      SPRITE_GLASS_WALL_LEFT,
-      { g: PALETTE.glass, e: mrEdgeColor, E: glassFrameShadow },
-      pt.x - HALF_W,
-      pt.y - 30,
-    );
+  if (!usedOffscreenBackdrop) {
+    renderStaticBackdrop(ctx, layout, mrActive, doorOpen);
   }
 
   // 5. Collect render info for all agents & depth-sort all scene objects

@@ -12,10 +12,13 @@ import {
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { registerShellPathReadyWaiter } from '../server/adapters/discover.ts';
+import { CURRENT_SCHEMA_VERSION } from '../server/db/schema.ts';
 import { createAppServer, type AppServerInstance } from '../server/index.ts';
-import { hydrateShellPath } from './env.ts';
+import { hydrateShellPathAsync, whenShellPathReady } from './env.ts';
 
-hydrateShellPath();
+hydrateShellPathAsync();
+registerShellPathReadyWaiter(whenShellPathReady);
 process.env.AGENT_OFFICE_EMBEDDED = '1';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -272,7 +275,7 @@ async function runSmokeCheck(inst: AppServerInstance): Promise<void> {
       detectedClis?: Array<{ id: string }>;
     };
     const html = await rootRes.text();
-    if (!health.ok || system.schemaVersion !== 4 || !html.includes('id="root"')) {
+    if (!health.ok || system.schemaVersion !== CURRENT_SCHEMA_VERSION || !html.includes('id="root"')) {
       throw new Error(`Invalid smoke payload: ${JSON.stringify({ health, system, brain })}`);
     }
     console.log(

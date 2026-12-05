@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import type { OfficeRepo } from '../db/repo.ts';
+import type { AuthManager } from '../engine/auth.ts';
 import type { BackupManager } from '../engine/backups.ts';
 import type { OfficeHub } from '../engine/hub.ts';
 import type { EventLogger } from '../engine/logger.ts';
@@ -11,16 +12,28 @@ export function createDataRouter(
   hub: OfficeHub,
   logger: EventLogger,
   orchestrator?: Orchestrator,
+  auth?: AuthManager,
 ): Router {
   const router = Router();
 
-  router.get('/data/export', (req, res) => {
+  router.get('/data/export', async (req, res) => {
     const format = req.query.format === 'markdown' ? 'markdown' : 'json';
-    const exported = backups.exportHistory(repo, format);
-    res.setHeader('Content-Type', exported.contentType);
-    res.setHeader('Content-Disposition', `attachment; filename="${exported.filename}"`);
+    const desc = backups.getExportDescriptor(format);
+    res.setHeader('Content-Type', desc.contentType);
+    res.setHeader('Content-Disposition', `attachment; filename="${desc.filename}"`);
     logger.log('data.exported', { format });
-    res.send(exported.body);
+    try {
+      await backups.streamHistoryExport(repo, format, res);
+      if (!res.writableEnded && !res.destroyed) {
+        res.end();
+      }
+    } catch (err) {
+      if (!res.headersSent) {
+        res.status(500).json({ error: (err as Error).message });
+      } else if (!res.destroyed) {
+        res.destroy(err as Error);
+      }
+    }
   });
 
   router.post('/data/backup', (_req, res) => {
@@ -33,18 +46,30 @@ export function createDataRouter(
     }
   });
 
-  router.post('/data/restore', (req, res) => {
+  router.post('/data/restore', async (req, res) => {
     const { filename, base64Db } = (req.body || {}) as { filename?: string; base64Db?: string };
     try {
-      orchestrator?.abortAllActiveTurns();
+      backups.validateRestoreSource({ filename, base64Db });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+      return;
+    }
+
+    try {
+      await orchestrator?.drainAndAbortAllTurns({ keepPaused: true });
       backups.restoreFromBackup(repo, { filename, base64Db });
       repo.recoverStaleAgentStatuses();
+      if (auth) {
+        hub.revokeUnauthorizedClients(auth);
+      }
       const snapshot = repo.getSnapshot();
       hub.broadcast({ type: 'snapshot', payload: snapshot });
       logger.log('data.restored', { fromFile: Boolean(filename) });
       res.json({ ok: true, snapshot });
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
+    } finally {
+      orchestrator?.setAdmissionPaused(false);
     }
   });
 
@@ -63,19 +88,26 @@ export function createDataRouter(
     res.json({ ok: true, deletedIds });
   });
 
-  router.post('/data/reset', (req, res) => {
+  router.post('/data/reset', async (req, res) => {
     const { confirmRoomName } = (req.body || {}) as { confirmRoomName?: string };
     const currentRoomName = repo.getSettings().roomName;
     if (!confirmRoomName || confirmRoomName.trim() !== currentRoomName) {
       res.status(400).json({ error: `请输入当前房间名称「${currentRoomName}」以确认彻底重置` });
       return;
     }
-    orchestrator?.abortAllActiveTurns();
-    repo.wipeAndReset();
-    const snapshot = repo.getSnapshot();
-    hub.broadcast({ type: 'snapshot', payload: snapshot });
-    logger.log('data.full_reset', {});
-    res.json({ ok: true, snapshot });
+    try {
+      await orchestrator?.drainAndAbortAllTurns({ keepPaused: true });
+      repo.wipeAndReset();
+      if (auth) {
+        hub.revokeUnauthorizedClients(auth);
+      }
+      const snapshot = repo.getSnapshot();
+      hub.broadcast({ type: 'snapshot', payload: snapshot });
+      logger.log('data.full_reset', {});
+      res.json({ ok: true, snapshot });
+    } finally {
+      orchestrator?.setAdmissionPaused(false);
+    }
   });
 
   return router;

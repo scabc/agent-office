@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { AgentConfig } from '../../shared/types.ts';
+import type { AdapterType, AgentConfig } from '../../shared/types.ts';
 import { plainRow, plainRows } from './client.ts';
-import type { SecretsStore } from './secrets.ts';
+import { defaultBaseUrlForAdapter, isSafeStoredKeyTargetUrl, type SecretsStore } from './secrets.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
 
 export const CURRENT_SCHEMA_VERSION = 5;
@@ -146,9 +146,11 @@ export function initSchemaAndSeed(db: DatabaseSync, secrets?: SecretsStore): voi
     );
 
     CREATE INDEX IF NOT EXISTS idx_messages_room_created ON messages(room_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_messages_room ON messages(room_id);
     CREATE INDEX IF NOT EXISTS idx_messages_discussion ON messages(discussion_id);
     CREATE INDEX IF NOT EXISTS idx_approvals_status ON approval_requests(status, agent_id);
     CREATE INDEX IF NOT EXISTS idx_tasks_room_status ON tasks(room_id, status);
+    CREATE INDEX IF NOT EXISTS idx_tasks_assignee_open ON tasks(assignee_agent_id, status, created_at DESC) WHERE status != 'done';
     CREATE INDEX IF NOT EXISTS idx_memories_scope_pinned ON memories(scope, pinned);
 
     CREATE TABLE IF NOT EXISTS cli_sessions (
@@ -222,20 +224,32 @@ export function initSchemaAndSeed(db: DatabaseSync, secrets?: SecretsStore): voi
 }
 
 export function migrateLegacyAgentKeys(db: DatabaseSync, secrets?: SecretsStore): void {
-  const rows = plainRows<{ id: string; adapter_config_json: string }>(
-    db.prepare('SELECT id, adapter_config_json FROM agents').all(),
+  const rows = plainRows<{ id: string; adapter_type: AdapterType; adapter_config_json: string }>(
+    db.prepare('SELECT id, adapter_type, adapter_config_json FROM agents').all(),
   );
   const updateStmt = db.prepare('UPDATE agents SET adapter_config_json = ? WHERE id = ?');
 
   for (const row of rows) {
     try {
       const cfg = JSON.parse(row.adapter_config_json || '{}') as AgentConfig;
+      const boundUrl = cfg.baseUrl?.trim() || defaultBaseUrlForAdapter(row.adapter_type, cfg.baseUrl);
       if ('apiKey' in cfg) {
         if (typeof cfg.apiKey === 'string' && cfg.apiKey.trim() && secrets) {
-          secrets.setAgentKey(row.id, cfg.apiKey.trim());
+          secrets.setAgentKey(row.id, cfg.apiKey.trim(), boundUrl);
         }
         delete cfg.apiKey;
         updateStmt.run(JSON.stringify(cfg), row.id);
+      } else if (
+        secrets &&
+        secrets.getAgentKey(row.id) &&
+        isSafeStoredKeyTargetUrl(
+          boundUrl,
+          defaultBaseUrlForAdapter(row.adapter_type, cfg.baseUrl) || '',
+          undefined,
+          { allowLoopback: false },
+        )
+      ) {
+        secrets.backfillAgentKeyOrigin(row.id, boundUrl);
       }
     } catch {
       // ignore malformed JSON

@@ -128,28 +128,55 @@ export const Office25DView: React.FC = React.memo(() => {
     () => computeOfficeLayout(departments, agents, meetingRoom),
     [departments, agents, meetingRoom],
   );
+  const layoutInputsRef = useRef({ departments, agents, rooms });
 
   useEffect(() => {
+    layoutInputsRef.current = { departments, agents, rooms };
     engineRef.current.syncSnapshot(layout, agents, discussions, approvals, {
       animateNewAgents: initialSyncedRef.current,
     });
     initialSyncedRef.current = true;
     setOverlayTick((t) => (t + 1) % 10000);
     wakeLoopRef.current?.();
-  }, [layout, agents, discussions, approvals]);
+  }, [layout, agents, rooms, discussions, approvals]);
 
   useEffect(() => {
     return subscribeOfficeWsEvents((ev) => {
+      if (
+        ev.type === 'message:trace' ||
+        ev.type === 'message:updated' ||
+        ev.type === 'memory:created' ||
+        ev.type === 'memory:updated' ||
+        ev.type === 'memory:deleted' ||
+        ev.type === 'settings:updated'
+      ) {
+        return;
+      }
       const store = useOfficeStore.getState();
-      const currLayout = computeOfficeLayout(
-        store.departments,
-        store.agents,
-        store.rooms.find((r) => r.type === 'meeting'),
-      );
+      const prevInputs = layoutInputsRef.current;
+      let currLayout = layoutRef.current;
+      if (
+        store.departments !== prevInputs.departments ||
+        store.agents !== prevInputs.agents ||
+        store.rooms !== prevInputs.rooms
+      ) {
+        layoutInputsRef.current = {
+          departments: store.departments,
+          agents: store.agents,
+          rooms: store.rooms,
+        };
+        currLayout = computeOfficeLayout(
+          store.departments,
+          store.agents,
+          store.rooms.find((r) => r.type === 'meeting'),
+        );
+        layoutRef.current = currLayout;
+      }
       engineRef.current.handleEvent(ev, currLayout, {
         agents: store.agents,
         departments: store.departments,
         discussions: store.discussions,
+        suppressVisualEffects: document.hidden || !animationsEnabledRef.current,
       });
       wakeLoopRef.current?.();
     });
@@ -223,14 +250,19 @@ export const Office25DView: React.FC = React.memo(() => {
       rafId = 0;
       if (document.hidden) return;
 
-      const dt = Math.min(80, Math.max(0, now - lastTime));
+      const rawElapsed = Math.max(0, now - lastTime);
+      const dt = Math.min(80, rawElapsed);
       lastTime = now;
       const currLayout = layoutRef.current;
       const animOn = animationsEnabledRef.current;
       const redMotion = reduceMotionRef.current;
 
       if (animOn) {
-        engineRef.current.step(redMotion ? dt * 0.45 : dt, currLayout);
+        engineRef.current.step(
+          redMotion ? dt * 0.45 : dt,
+          currLayout,
+          redMotion ? rawElapsed * 0.45 : rawElapsed,
+        );
         renderOfficeScene(
           ctx,
           currLayout,
@@ -301,6 +333,7 @@ export const Office25DView: React.FC = React.memo(() => {
         clearScheduled();
       } else {
         lastTime = performance.now();
+        engineRef.current.pruneExpiredEffects();
         if (!rafId && animationsEnabledRef.current) rafId = requestAnimationFrame(frameLoop);
       }
     };

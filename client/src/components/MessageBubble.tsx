@@ -30,10 +30,14 @@ interface MessageBubbleProps {
   compact?: boolean;
 }
 
+const TIME_FORMATTER = new Intl.DateTimeFormat('zh-CN', {
+  hour: '2-digit',
+  minute: '2-digit',
+});
+
 function formatTime(iso: string): string {
   try {
-    const d = new Date(iso);
-    return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+    return TIME_FORMATTER.format(new Date(iso));
   } catch {
     return '';
   }

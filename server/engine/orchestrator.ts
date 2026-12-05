@@ -15,6 +15,23 @@ interface MentionResolution {
   departments: Department[];
 }
 
+export interface FlowTurnOutcome {
+  messageId: string;
+  agentId: string;
+  content: string;
+  replyToId: string | null;
+  hop: number;
+  status: 'ok' | 'error' | 'quota_exceeded' | 'aborted';
+}
+
+export interface FlowOutcome {
+  turns: FlowTurnOutcome[];
+  aborted: boolean;
+}
+
+const MAX_PENDING_PER_AGENT = 16;
+const SERVER_DELTA_COALESCE_MS = 32;
+
 export class Orchestrator {
   private repo: OfficeRepo;
   private hub: OfficeHub;
@@ -23,9 +40,15 @@ export class Orchestrator {
   private brain: BrainEngine;
   private uploads?: UploadManager;
   private activeDiscussions = new Map<string, AbortController>();
+  private activeFlows = new Set<AbortController>();
+  private activePromises = new Set<Promise<unknown>>();
   private agentTurnLocks = new Map<string, Promise<void>>();
+  private agentPendingCounts = new Map<string, number>();
   private activeAgentAborts = new Map<string, AbortController>();
   private concludingRooms = new Set<string>();
+  private sessionGenerations = new Map<string, number>();
+  private runGeneration = 0;
+  private admissionPaused = false;
   private fixedMaxHops?: number;
 
   constructor(
@@ -68,7 +91,45 @@ export class Orchestrator {
     return { room, eligible, scopedToMeeting };
   }
 
+  bumpSessionGeneration(roomId?: string, agentId?: string): void {
+    const key =
+      roomId && agentId
+        ? `ra:${roomId}:${agentId}`
+        : roomId
+          ? `r:${roomId}`
+          : agentId
+            ? `a:${agentId}`
+            : 'global';
+    this.sessionGenerations.set(key, (this.sessionGenerations.get(key) ?? 0) + 1);
+  }
+
+  private getSessionGeneration(roomId: string, agentId: string): number {
+    return (
+      (this.sessionGenerations.get('global') ?? 0) +
+      (this.sessionGenerations.get(`r:${roomId}`) ?? 0) +
+      (this.sessionGenerations.get(`a:${agentId}`) ?? 0) +
+      (this.sessionGenerations.get(`ra:${roomId}:${agentId}`) ?? 0)
+    );
+  }
+
+  private trackFlowPromise<T>(p: Promise<T>): Promise<T> {
+    const tracked = p.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.activePromises.add(tracked);
+    void tracked.finally(() => {
+      this.activePromises.delete(tracked);
+    });
+    return p;
+  }
+
   abortAllActiveTurns(): void {
+    this.runGeneration += 1;
+    for (const controller of this.activeFlows) {
+      controller.abort();
+    }
+    this.activeFlows.clear();
     for (const controller of this.activeDiscussions.values()) {
       controller.abort();
     }
@@ -81,6 +142,36 @@ export class Orchestrator {
       this.repo.recoverStaleAgentStatuses();
     } catch {
       // ignore if DB already swapped/closed
+    }
+  }
+
+  setAdmissionPaused(paused: boolean): void {
+    this.admissionPaused = paused;
+  }
+
+  async drainAndAbortAllTurns(opts?: { keepPaused?: boolean; timeoutMs?: number }): Promise<void> {
+    this.admissionPaused = true;
+    this.abortAllActiveTurns();
+    const pending = [...this.activePromises, ...this.agentTurnLocks.values()];
+    if (pending.length > 0) {
+      const waitMs = Math.max(50, opts?.timeoutMs ?? 8000);
+      let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+      await Promise.race([
+        Promise.allSettled(pending),
+        new Promise<void>((resolve) => {
+          timeoutHandle = setTimeout(resolve, waitMs);
+          timeoutHandle.unref();
+        }),
+      ]);
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+    }
+    try {
+      this.repo.recoverStaleAgentStatuses();
+    } catch {
+      // ignore if DB already swapped/closed
+    }
+    if (!opts?.keepPaused) {
+      this.admissionPaused = false;
     }
   }
 
@@ -117,7 +208,7 @@ export class Orchestrator {
     content: string;
     replyToId?: string | null;
     attachments?: AttachmentRef[];
-  }): { userMessage: Message; processingPromise: Promise<void> } {
+  }): { userMessage: Message; processingPromise: Promise<void>; outcomePromise: Promise<FlowOutcome> } {
     const allAgents = this.repo.listAgentsInternal();
     const allDepartments = this.repo.listDepartments();
     const { mentionNames, agents: mentionedAgents, departments: mentionedDepts } = this.resolveMentions(
@@ -140,6 +231,15 @@ export class Orchestrator {
           : null,
     });
     this.hub.broadcast({ type: 'message:created', payload: userMessage });
+
+    if (this.admissionPaused) {
+      const pausedOutcome: FlowOutcome = { turns: [], aborted: true };
+      return {
+        userMessage,
+        processingPromise: Promise.resolve(),
+        outcomePromise: Promise.resolve(pausedOutcome),
+      };
+    }
 
     const trimmed = input.content.trim();
 
@@ -165,7 +265,11 @@ export class Orchestrator {
         });
         this.hub.broadcast({ type: 'message:created', payload: sysMsg });
       }
-      return { userMessage, processingPromise: Promise.resolve() };
+      return {
+        userMessage,
+        processingPromise: Promise.resolve(),
+        outcomePromise: Promise.resolve({ turns: [], aborted: false }),
+      };
     }
 
     // Slash command: /new [@member] -> reset CLI session context for room/agents
@@ -184,9 +288,11 @@ export class Orchestrator {
       let cleared = 0;
       if (targetIds.size > 0) {
         for (const aid of targetIds) {
+          this.bumpSessionGeneration(input.roomId, aid);
           if (this.repo.clearCliSession(input.roomId, aid)) cleared += 1;
         }
       } else {
+        this.bumpSessionGeneration(input.roomId);
         cleared = this.repo.clearAllCliSessionsForRoom(input.roomId);
       }
       const sysMsg = this.repo.createMessage({
@@ -200,7 +306,11 @@ export class Orchestrator {
             : '当前房间暂无活跃的 CLI 续聊会话，下一轮将直接开启新会话。',
       });
       this.hub.broadcast({ type: 'message:created', payload: sysMsg });
-      return { userMessage, processingPromise: Promise.resolve() };
+      return {
+        userMessage,
+        processingPromise: Promise.resolve(),
+        outcomePromise: Promise.resolve({ turns: [], aborted: false }),
+      };
     }
 
     // Check strictly room-scoped online members
@@ -249,15 +359,28 @@ export class Orchestrator {
       });
       this.hub.broadcast({ type: 'message:created', payload: card });
       if (explicitAssignee) {
-        const processingPromise = this.runCollaborationFlow(
-          input.roomId,
+        const outcomePromise = this.trackFlowPromise(
+          this.runCollaborationFlow(
+            input.roomId,
+            userMessage,
+            [explicitAssignee],
+            input.attachments,
+          ),
+        ).catch((err): FlowOutcome => {
+          console.error('[Orchestrator] /task flow error:', err);
+          return { turns: [], aborted: false };
+        });
+        return {
           userMessage,
-          [explicitAssignee],
-          input.attachments,
-        ).catch((err) => console.error('[Orchestrator] /task flow error:', err));
-        return { userMessage, processingPromise };
+          processingPromise: outcomePromise.then(() => undefined),
+          outcomePromise,
+        };
       }
-      return { userMessage, processingPromise: Promise.resolve() };
+      return {
+        userMessage,
+        processingPromise: Promise.resolve(),
+        outcomePromise: Promise.resolve({ turns: [], aborted: false }),
+      };
     }
 
     // Slash command: /meeting <topic>
@@ -310,13 +433,20 @@ export class Orchestrator {
       });
       this.hub.broadcast({ type: 'message:created', payload: starterMsg });
 
-      const processingPromise =
+      const outcomePromise =
         chosen.length > 0
-          ? this.runCollaborationFlow(newRoom.id, starterMsg, chosen, input.attachments).catch((err) =>
-              console.error('[Orchestrator] /meeting flow error:', err),
-            )
-          : Promise.resolve();
-      return { userMessage, processingPromise };
+          ? this.trackFlowPromise(
+              this.runCollaborationFlow(newRoom.id, starterMsg, chosen, input.attachments),
+            ).catch((err): FlowOutcome => {
+              console.error('[Orchestrator] /meeting flow error:', err);
+              return { turns: [], aborted: false };
+            })
+          : Promise.resolve({ turns: [], aborted: false });
+      return {
+        userMessage,
+        processingPromise: outcomePromise.then(() => undefined),
+        outcomePromise,
+      };
     }
 
     if (onlineAgents.length === 0) {
@@ -330,21 +460,34 @@ export class Orchestrator {
           : '当前房间暂无在线 Agent。请先通过右上角「+ 添加 Agent」接入成员，或将离线成员切换为在线。',
       });
       this.hub.broadcast({ type: 'message:created', payload: sysMsg });
-      return { userMessage, processingPromise: Promise.resolve() };
+      return {
+        userMessage,
+        processingPromise: Promise.resolve(),
+        outcomePromise: Promise.resolve({ turns: [], aborted: false }),
+      };
     }
 
     // Slash command: /plan <complex goal> -> Brain Executive Decomposition & Parallel Fan-Out
     if (trimmed.startsWith('/plan ')) {
       const goal = trimmed.slice('/plan '.length).trim();
-      const processingPromise = this.runBrainPlannedFlow(
-        input.roomId,
+      const outcomePromise = this.trackFlowPromise(
+        this.runBrainPlannedFlow(
+          input.roomId,
+          userMessage,
+          goal,
+          onlineAgents,
+          allDepartments,
+          input.attachments,
+        ),
+      ).catch((err): FlowOutcome => {
+        console.error('[Orchestrator] /plan flow error:', err);
+        return { turns: [], aborted: false };
+      });
+      return {
         userMessage,
-        goal,
-        onlineAgents,
-        allDepartments,
-        input.attachments,
-      ).catch((err) => console.error('[Orchestrator] /plan flow error:', err));
-      return { userMessage, processingPromise };
+        processingPromise: outcomePromise.then(() => undefined),
+        outcomePromise,
+      };
     }
 
     // Select initial targets strictly within the eligible room members
@@ -372,7 +515,11 @@ export class Orchestrator {
         content: '所选成员或部门不在当前会议室参会范围内，已阻止跨房间派单。',
       });
       this.hub.broadcast({ type: 'message:created', payload: sysMsg });
-      return { userMessage, processingPromise: Promise.resolve() };
+      return {
+        userMessage,
+        processingPromise: Promise.resolve(),
+        outcomePromise: Promise.resolve({ turns: [], aborted: false }),
+      };
     }
 
     // If replying directly to an agent's message without explicit @
@@ -386,26 +533,47 @@ export class Orchestrator {
 
     // Brain routing when live key available & no explicit mention
     if (targetMap.size === 0 && this.brain.getStatus().mode === 'live' && onlineAgents.length > 1) {
-      const processingPromise = (async () => {
-        const plan = await this.brain.routeAndPlan({
-          content: input.content,
-          onlineAgents,
-          departments: allDepartments,
-          memories: this.repo
-            .listMemories({ scope: 'company' })
-            .filter((m) => m.pinned && !m.superseded_by)
-            .slice(0, 8),
-          forcePlan: false,
-        });
-        const targets = plan.targetAgentIds
-          .map((id) => onlineAgents.find((a) => a.id === id))
-          .filter((x): x is AgentInternal => Boolean(x));
-        const finalTargets = targets.length > 0 ? targets : [onlineAgents[0]];
-        await this.runCollaborationFlow(input.roomId, userMessage, finalTargets, input.attachments);
-      })().catch((err) => {
-        console.error('[Orchestrator] brain routing error:', err);
+      const flowAbort = new AbortController();
+      const flowGen = this.runGeneration;
+      this.activeFlows.add(flowAbort);
+      const outcomePromise = this.trackFlowPromise(
+        (async (): Promise<FlowOutcome> => {
+          const plan = await this.brain.routeAndPlan({
+            content: input.content,
+            onlineAgents,
+            departments: allDepartments,
+            memories: this.repo
+              .listMemories({ scope: 'company' })
+              .filter((m) => m.pinned && !m.superseded_by)
+              .slice(0, 8),
+            forcePlan: false,
+            signal: flowAbort.signal,
+          });
+          if (this.admissionPaused || flowAbort.signal.aborted || flowGen !== this.runGeneration) {
+            return { turns: [], aborted: true };
+          }
+          const targets = plan.targetAgentIds
+            .map((id) => onlineAgents.find((a) => a.id === id))
+            .filter((x): x is AgentInternal => Boolean(x));
+          const finalTargets = targets.length > 0 ? targets : [onlineAgents[0]];
+          return this.runCollaborationFlow(input.roomId, userMessage, finalTargets, input.attachments, {
+            flowAbort,
+            flowGeneration: flowGen,
+          });
+        })().finally(() => {
+          this.activeFlows.delete(flowAbort);
+        }),
+      ).catch((err): FlowOutcome => {
+        if (!flowAbort.signal.aborted) {
+          console.error('[Orchestrator] brain routing error:', err);
+        }
+        return { turns: [], aborted: flowAbort.signal.aborted };
       });
-      return { userMessage, processingPromise };
+      return {
+        userMessage,
+        processingPromise: outcomePromise.then(() => undefined),
+        outcomePromise,
+      };
     }
 
     // Heuristic routing fallback when no explicit @mention
@@ -416,16 +584,23 @@ export class Orchestrator {
 
     const initialTargets = Array.from(targetMap.values());
 
-    const processingPromise = this.runCollaborationFlow(
-      input.roomId,
-      userMessage,
-      initialTargets,
-      input.attachments,
-    ).catch((err) => {
+    const outcomePromise = this.trackFlowPromise(
+      this.runCollaborationFlow(
+        input.roomId,
+        userMessage,
+        initialTargets,
+        input.attachments,
+      ),
+    ).catch((err): FlowOutcome => {
       console.error('[Orchestrator] unhandled flow error:', err);
+      return { turns: [], aborted: false };
     });
 
-    return { userMessage, processingPromise };
+    return {
+      userMessage,
+      processingPromise: outcomePromise.then(() => undefined),
+      outcomePromise,
+    };
   }
 
   private async runBrainPlannedFlow(
@@ -435,70 +610,85 @@ export class Orchestrator {
     onlineAgents: AgentInternal[],
     departments: Department[],
     attachments?: AttachmentRef[],
-  ): Promise<void> {
-    const plan = await this.brain.routeAndPlan({
-      content: goal,
-      onlineAgents,
-      departments,
-      memories: this.repo
-        .listMemories({ scope: 'company' })
-        .filter((m) => m.pinned && !m.superseded_by)
-        .slice(0, 10),
-      forcePlan: true,
-    });
-
-    const createdTaskIds: string[] = [];
-    for (const pt of plan.tasks) {
-      const task = this.repo.createTask({
-        room_id: roomId,
-        title: pt.title,
-        description: pt.description,
-        status: 'in_progress',
-        priority: pt.priority,
-        assignee_agent_id: pt.assigneeAgentId,
-        department_id: pt.departmentId,
-        source_message_id: triggerMessage.id,
+  ): Promise<FlowOutcome> {
+    const flowAbort = new AbortController();
+    const flowGen = this.runGeneration;
+    this.activeFlows.add(flowAbort);
+    try {
+      const plan = await this.brain.routeAndPlan({
+        content: goal,
+        onlineAgents,
+        departments,
+        memories: this.repo
+          .listMemories({ scope: 'company' })
+          .filter((m) => m.pinned && !m.superseded_by)
+          .slice(0, 10),
+        forcePlan: true,
+        signal: flowAbort.signal,
       });
-      createdTaskIds.push(task.id);
-      this.hub.broadcast({ type: 'task:created', payload: task });
-    }
 
-    const targets = plan.targetAgentIds
-      .map((id) => onlineAgents.find((a) => a.id === id))
-      .filter((x): x is AgentInternal => Boolean(x));
-    const finalTargets = targets.length > 0 ? targets : [onlineAgents[0]];
+      if (this.admissionPaused || flowAbort.signal.aborted || flowGen !== this.runGeneration) {
+        return { turns: [], aborted: true };
+      }
 
-    const nameMap = new Map(onlineAgents.map((a) => [a.id, a.name]));
-    const taskListSummary =
-      plan.tasks.length > 0
-        ? plan.tasks
-            .map((t) => `- **${t.title}** → @${t.assigneeAgentId ? nameMap.get(t.assigneeAgentId) || '成员' : '待定'}`)
-            .join('\n')
-        : `并行指派给：${finalTargets.map((a) => `@${a.name}`).join('、')}`;
-
-    const planCard = this.repo.createMessage({
-      room_id: roomId,
-      sender_type: 'system',
-      sender_id: 'system',
-      reply_to_id: triggerMessage.id,
-      kind: 'task_card',
-      content: `${plan.rationale}\n${taskListSummary}`,
-      metadata: {
-        taskCard: {
-          title: `总控大脑拆解派单（${plan.mode === 'live' ? this.brain.getStatus().model : '智能启发式'}）`,
+      const createdTaskIds: string[] = [];
+      for (const pt of plan.tasks) {
+        const task = this.repo.createTask({
+          room_id: roomId,
+          title: pt.title,
+          description: pt.description,
           status: 'in_progress',
-          summary: `${plan.rationale} · 已拆解 ${plan.tasks.length} 项并行任务并派发执行`,
-        },
-        brainPlan: {
-          rationale: plan.rationale,
-          targetAgentIds: finalTargets.map((a) => a.id),
-          taskIds: createdTaskIds,
-        },
-      },
-    });
-    this.hub.broadcast({ type: 'message:created', payload: planCard });
+          priority: pt.priority,
+          assignee_agent_id: pt.assigneeAgentId,
+          department_id: pt.departmentId,
+          source_message_id: triggerMessage.id,
+        });
+        createdTaskIds.push(task.id);
+        this.hub.broadcast({ type: 'task:created', payload: task });
+      }
 
-    await this.runCollaborationFlow(roomId, triggerMessage, finalTargets, attachments);
+      const targets = plan.targetAgentIds
+        .map((id) => onlineAgents.find((a) => a.id === id))
+        .filter((x): x is AgentInternal => Boolean(x));
+      const finalTargets = targets.length > 0 ? targets : [onlineAgents[0]];
+
+      const nameMap = new Map(onlineAgents.map((a) => [a.id, a.name]));
+      const taskListSummary =
+        plan.tasks.length > 0
+          ? plan.tasks
+              .map((t) => `- **${t.title}** → @${t.assigneeAgentId ? nameMap.get(t.assigneeAgentId) || '成员' : '待定'}`)
+              .join('\n')
+          : `并行指派给：${finalTargets.map((a) => `@${a.name}`).join('、')}`;
+
+      const planCard = this.repo.createMessage({
+        room_id: roomId,
+        sender_type: 'system',
+        sender_id: 'system',
+        reply_to_id: triggerMessage.id,
+        kind: 'task_card',
+        content: `${plan.rationale}\n${taskListSummary}`,
+        metadata: {
+          taskCard: {
+            title: `总控大脑拆解派单（${plan.mode === 'live' ? this.brain.getStatus().model : '智能启发式'}）`,
+            status: 'in_progress',
+            summary: `${plan.rationale} · 已拆解 ${plan.tasks.length} 项并行任务并派发执行`,
+          },
+          brainPlan: {
+            rationale: plan.rationale,
+            targetAgentIds: finalTargets.map((a) => a.id),
+            taskIds: createdTaskIds,
+          },
+        },
+      });
+      this.hub.broadcast({ type: 'message:created', payload: planCard });
+
+      return await this.runCollaborationFlow(roomId, triggerMessage, finalTargets, attachments, {
+        flowAbort,
+        flowGeneration: flowGen,
+      });
+    } finally {
+      this.activeFlows.delete(flowAbort);
+    }
   }
 
   async concludeMeetingRoom(roomId: string): Promise<{
@@ -516,15 +706,27 @@ export class Orchestrator {
       throw Object.assign(new Error('该会议室已结会归档，无需重复结会'), { statusCode: 409 });
     }
 
+    if (this.admissionPaused) {
+      throw Object.assign(new Error('系统正在维护或恢复，请稍后再试'), { statusCode: 409 });
+    }
     this.concludingRooms.add(roomId);
-    try {
+    const flowAbort = new AbortController();
+    const startGen = this.runGeneration;
+    this.activeFlows.add(flowAbort);
+
+    const runWork = async () => {
       const roomMsgs = this.repo.listMessages(roomId, 120);
       const allAgents = this.repo.listAgentsInternal();
       const conclusion = await this.brain.concludeMeeting(
         room.topic || room.name,
         roomMsgs,
         allAgents,
+        flowAbort.signal,
       );
+
+      if (this.admissionPaused || flowAbort.signal.aborted || startGen !== this.runGeneration) {
+        throw Object.assign(new Error('结会操作已被取消'), { statusCode: 409 });
+      }
 
       const nextStatus = room.id === 'room-meeting-a' ? 'idle' : 'archived';
       const decisionLines = conclusion.decisions.length
@@ -535,6 +737,9 @@ export class Orchestrator {
         : '';
 
       const { updatedRoom, createdMemories, createdTasks, conclusionCard } = this.repo.transaction(() => {
+        if (this.admissionPaused || flowAbort.signal.aborted || startGen !== this.runGeneration) {
+          throw Object.assign(new Error('结会操作已被取消'), { statusCode: 409 });
+        }
         const freshRoom = this.repo.getRoom(room.id);
         if (!freshRoom || (freshRoom.id !== 'room-meeting-a' && freshRoom.status === 'archived')) {
           throw Object.assign(new Error('该会议室已结会归档，无需重复结会'), { statusCode: 409 });
@@ -606,7 +811,12 @@ export class Orchestrator {
       });
 
       return { room: updatedRoom, conclusionCard };
+    };
+
+    try {
+      return await this.trackFlowPromise(runWork());
     } finally {
+      this.activeFlows.delete(flowAbort);
       this.concludingRooms.delete(roomId);
     }
   }
@@ -619,14 +829,22 @@ export class Orchestrator {
     }
     const existing = this.repo.getDiscussion(discussionId);
     if (!existing) return undefined;
+    if (existing.status !== 'active') {
+      return existing;
+    }
+    const nextSummary = existing.summary.endsWith('（已人工暂停）')
+      ? existing.summary
+      : `${existing.summary}（已人工暂停）`;
     const updated = this.repo.updateDiscussion(discussionId, {
       status: 'stopped',
-      summary: `${existing.summary}（已人工暂停）`,
+      summary: nextSummary,
+      expectedStatus: 'active',
     });
     if (updated) {
       this.hub.broadcast({ type: 'discussion:updated', payload: updated });
+      return updated;
     }
-    return updated;
+    return this.repo.getDiscussion(discussionId);
   }
 
   abortAgentTurn(agentId: string): boolean {
@@ -701,34 +919,47 @@ export class Orchestrator {
     dispatchPrompt: string,
   ): { userMessage: Message; processingPromise: Promise<void> } {
     const roomId = task.room_id || 'room-main';
-    const { userMessage, processingPromise } = this.handleUserMessage({
+    const { userMessage, outcomePromise } = this.handleUserMessage({
       roomId,
       content: dispatchPrompt,
       replyToId: task.source_message_id ?? null,
     });
 
-    const settledPromise = processingPromise.then(
-      () => {
+    const settledPromise = outcomePromise.then(
+      (outcome) => {
         try {
-          const roomMsgs = this.repo.listMessages(roomId, 60);
-          const agentReplies = roomMsgs.filter(
-            (m) => m.sender_type === 'agent' && m.reply_to_id === userMessage.id,
+          if (outcome.aborted) {
+            const updated = this.repo.finishTaskRun(task.id, runId, {
+              ok: false,
+              error: '任务执行已被取消或中断',
+            });
+            if (updated) {
+              this.hub.broadcast({ type: 'task:updated', payload: updated });
+            }
+            return;
+          }
+          // Evaluate only direct dispatch replies (hop 1 replying to trigger userMessage),
+          // so downstream peer collaboration hops never overwrite direct deliverable success.
+          const directTurns = outcome.turns.filter(
+            (t) => t.hop === 1 && t.replyToId === userMessage.id,
           );
-          const lastReply = agentReplies[agentReplies.length - 1];
-          const failedReply = agentReplies.find(
-            (m) => m.content.startsWith('（执行出错：') || m.content.startsWith('（配额已用尽：'),
+          const evaluated = directTurns.length > 0 ? directTurns : outcome.turns;
+          const okTurns = evaluated.filter((t) => t.status === 'ok');
+          const failedTurn = evaluated.find(
+            (t) => t.status === 'error' || t.status === 'quota_exceeded',
           );
+          const lastOk = okTurns[okTurns.length - 1];
 
           let updated: TaskItem | undefined;
-          if (lastReply && !failedReply) {
+          if (lastOk && !failedTurn) {
             updated = this.repo.finishTaskRun(task.id, runId, {
               ok: true,
-              deliverableSummary: lastReply.content.slice(0, 280),
+              deliverableSummary: lastOk.content.slice(0, 280),
             });
           } else {
             updated = this.repo.finishTaskRun(task.id, runId, {
               ok: false,
-              error: failedReply ? failedReply.content.slice(0, 240) : '未能产生有效 Agent 执行结果',
+              error: failedTurn ? failedTurn.content.slice(0, 240) : '未能产生有效 Agent 执行结果',
             });
           }
           if (updated) {
@@ -756,13 +987,46 @@ export class Orchestrator {
     return { userMessage, processingPromise: settledPromise };
   }
 
-  private enqueueAgentExecution<T>(agentId: string, fn: () => Promise<T>): Promise<T> {
+  private enqueueAgentExecution<T>(
+    agentId: string,
+    fn: () => Promise<T>,
+    opts?: { signal?: AbortSignal; generation?: number },
+  ): Promise<T | undefined> {
+    if (
+      this.admissionPaused ||
+      opts?.signal?.aborted ||
+      (opts?.generation !== undefined && opts.generation !== this.runGeneration)
+    ) {
+      return Promise.resolve(undefined);
+    }
+    const pendingCount = this.agentPendingCounts.get(agentId) ?? 0;
+    if (pendingCount >= MAX_PENDING_PER_AGENT) {
+      return Promise.resolve(undefined);
+    }
+    this.agentPendingCounts.set(agentId, pendingCount + 1);
+
     const prev = this.agentTurnLocks.get(agentId) ?? Promise.resolve();
-    const next = prev.then(fn, fn);
-    const settled = next.then(
-      () => undefined,
-      () => undefined,
-    );
+    const runGuarded = async (): Promise<T | undefined> => {
+      if (
+        this.admissionPaused ||
+        opts?.signal?.aborted ||
+        (opts?.generation !== undefined && opts.generation !== this.runGeneration)
+      ) {
+        return undefined;
+      }
+      return fn();
+    };
+    const next = prev.then(runGuarded, runGuarded);
+    const settled = next
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+      .finally(() => {
+        const cur = this.agentPendingCounts.get(agentId) ?? 0;
+        if (cur <= 1) this.agentPendingCounts.delete(agentId);
+        else this.agentPendingCounts.set(agentId, cur - 1);
+      });
     this.agentTurnLocks.set(agentId, settled);
     void settled.finally(() => {
       if (this.agentTurnLocks.get(agentId) === settled) {
@@ -807,13 +1071,21 @@ export class Orchestrator {
     triggerMessage: Message,
     initialTargets: AgentInternal[],
     attachments?: AttachmentRef[],
-  ): Promise<void> {
+    opts?: { flowAbort?: AbortController; flowGeneration?: number },
+  ): Promise<FlowOutcome> {
     interface QueueItem {
       agent: AgentInternal;
       prompt: string;
       replyToId: string;
       isPeerTurn: boolean;
       hop: number;
+    }
+
+    const ownsFlowAbort = !opts?.flowAbort;
+    const flowAbort = opts?.flowAbort ?? new AbortController();
+    const flowGen = opts?.flowGeneration ?? this.runGeneration;
+    if (ownsFlowAbort) {
+      this.activeFlows.add(flowAbort);
     }
 
     const queue: QueueItem[] = initialTargets.map((ag) => ({
@@ -824,116 +1096,140 @@ export class Orchestrator {
       hop: 1,
     }));
 
-    const resolvedAttachments: ResolvedAttachment[] =
-      attachments && attachments.length > 0 && this.uploads
-        ? this.uploads.loadAttachmentPayloads(attachments)
-        : [];
-
+    let resolvedAttachments: ResolvedAttachment[] | null = null;
     let discussion: Discussion | undefined;
-    let discussionAbort: AbortController | undefined;
     const maxHops = this.getMaxHops();
+    const maxFlowTurns = Math.min(Math.max(maxHops * Math.max(initialTargets.length, 3), maxHops), 24);
+    let executedTurns = 0;
+    const turnOutcomes: FlowTurnOutcome[] = [];
 
-    while (queue.length > 0) {
-      if (discussionAbort?.signal.aborted) break;
-      if (discussion && this.repo.getDiscussion(discussion.id)?.status !== 'active') break;
-      const wave = queue.splice(0, queue.length);
+    try {
+      while (queue.length > 0) {
+        if (this.admissionPaused || flowAbort.signal.aborted || flowGen !== this.runGeneration) break;
+        if (executedTurns >= maxFlowTurns) break;
+        if (discussion && this.repo.getDiscussion(discussion.id)?.status !== 'active') break;
 
-      await Promise.all(
-        wave.map((task) =>
-          this.enqueueAgentExecution(task.agent.id, async () => {
-            if (discussionAbort?.signal.aborted) return;
-            if (discussion && this.repo.getDiscussion(discussion.id)?.status !== 'active') return;
+        const wave = queue.splice(0, queue.length);
+        const waveAllAgents = this.repo.listAgentsInternal();
+        const waveAllDepartments = this.repo.listDepartments();
+        const waveCliPathOverrides = this.repo.getSettings().cliPathOverrides;
 
-            const freshAgent = this.repo.getAgentInternal(task.agent.id);
-            if (!freshAgent || freshAgent.status === 'offline') return;
+        if (
+          attachments &&
+          attachments.length > 0 &&
+          resolvedAttachments === null &&
+          this.uploads &&
+          wave.some((item) => !item.isPeerTurn && item.agent.adapter_type !== 'mock')
+        ) {
+          resolvedAttachments = this.uploads.loadAttachmentPayloads(attachments);
+        }
 
-            if (freshAgent.quota_used >= freshAgent.quota_limit) {
-              const limitNotice = this.repo.createMessage({
-                room_id: roomId,
-                sender_type: 'agent',
-                sender_id: freshAgent.id,
-                reply_to_id: task.replyToId,
-                discussion_id: discussion?.id ?? null,
-                kind: 'text',
-                content: `（配额已用尽：当前已用 $${freshAgent.quota_used.toFixed(2)} / 上限 $${freshAgent.quota_limit.toFixed(2)}。请在成员检查抽屉重置已用额度或上调配额上限后再试。）`,
-              });
-              this.hub.broadcast({ type: 'message:created', payload: limitNotice });
-              this.restoreStatus(freshAgent.id);
-              this.logger?.log('agent.quota_exceeded', {
-                agentId: freshAgent.id,
-                quotaUsed: freshAgent.quota_used,
-                quotaLimit: freshAgent.quota_limit,
-              });
-              return;
-            }
+        const nextWavePeers = new Map<
+          string,
+          { agent: AgentInternal; prompts: string[]; replyToId: string; hop: number }
+        >();
 
-            const allAgents = this.repo.listAgentsInternal();
-            const allDepartments = this.repo.listDepartments();
-            const dept = allDepartments.find((d) => d.id === freshAgent.department_id);
-            const recentMessages = this.repo.listMessages(roomId, 30);
-            const cliPathOverrides = this.repo.getSettings().cliPathOverrides;
-            const memories = this.repo.getRelevantMemoriesForAgent(
-              freshAgent.id,
-              freshAgent.department_id,
-              12,
-              { roomId, maxChars: 2400 },
-            );
-            const assignedTasks = this.repo
-              .listTasks()
-              .filter((t) => t.assignee_agent_id === freshAgent.id && t.status !== 'done');
+        await Promise.all(
+          wave.map((task) =>
+            this.enqueueAgentExecution(
+              task.agent.id,
+              async () => {
+                if (this.admissionPaused || flowAbort.signal.aborted || flowGen !== this.runGeneration) return;
+                if (executedTurns >= maxFlowTurns) return;
+                if (discussion && this.repo.getDiscussion(discussion.id)?.status !== 'active') return;
 
-            // Update status: thinking -> working
-            this.setAndBroadcastStatus(freshAgent.id, 'thinking');
+                const freshAgent = this.repo.getAgentInternal(task.agent.id);
+                if (!freshAgent || freshAgent.status === 'offline') return;
 
-            const tempId = `stream-${crypto.randomUUID().slice(0, 8)}`;
-            const adapter = getAdapter(freshAgent.adapter_type);
-            const expectedPreset = freshAgent.config.cliPreset || 'custom';
-            const expectedModel = freshAgent.config.model || null;
-            const expectedDir = freshAgent.config.workingDir || null;
-            const storedSession =
-              freshAgent.adapter_type === 'local_cli' && freshAgent.config.cliSessionResume !== false
-                ? this.repo.getCliSession(roomId, freshAgent.id)
-                : undefined;
-            const resumeSessionId =
-              storedSession &&
-              storedSession.cli_preset === expectedPreset &&
-              (storedSession.model ?? null) === expectedModel &&
-              (storedSession.working_dir ?? null) === expectedDir
-                ? storedSession.session_id
-                : undefined;
-            const turnAbort = new AbortController();
-            const onDiscussionAbort = () => turnAbort.abort();
-            discussionAbort?.signal.addEventListener('abort', onDiscussionAbort, { once: true });
-            let deadlineExpired = false;
-            const deadlineTimer = setTimeout(() => {
-              deadlineExpired = true;
-              turnAbort.abort();
-            }, 120_000);
-            this.activeAgentAborts.set(freshAgent.id, turnAbort);
+                if (freshAgent.quota_used >= freshAgent.quota_limit) {
+                  const limitNotice = this.repo.createMessage({
+                    room_id: roomId,
+                    sender_type: 'agent',
+                    sender_id: freshAgent.id,
+                    reply_to_id: task.replyToId,
+                    discussion_id: discussion?.id ?? null,
+                    kind: 'text',
+                    content: `（配额已用尽：当前已用 $${freshAgent.quota_used.toFixed(2)} / 上限 $${freshAgent.quota_limit.toFixed(2)}。请在成员检查抽屉重置已用额度或上调配额上限后再试。）`,
+                  });
+                  this.hub.broadcast({ type: 'message:created', payload: limitNotice });
+                  turnOutcomes.push({
+                    messageId: limitNotice.id,
+                    agentId: freshAgent.id,
+                    content: limitNotice.content,
+                    replyToId: task.replyToId,
+                    hop: task.hop,
+                    status: 'quota_exceeded',
+                  });
+                  this.restoreStatus(freshAgent.id);
+                  this.logger?.log('agent.quota_exceeded', {
+                    agentId: freshAgent.id,
+                    quotaUsed: freshAgent.quota_used,
+                    quotaLimit: freshAgent.quota_limit,
+                  });
+                  return;
+                }
 
-            let resultText = '';
-            let aborted = false;
-            let turnResult;
-            let turnCliDiagnostic: CliDiagnosticMeta | undefined;
-            try {
-              this.setAndBroadcastStatus(freshAgent.id, 'working');
-              turnResult = await adapter.runTurn({
-                agent: freshAgent,
-                department: dept,
-                allAgents,
-                allDepartments,
-                recentMessages,
-                triggerPrompt: task.prompt,
-                isPeerTurn: task.isPeerTurn,
-                hop: task.hop,
-                maxHops,
-                cliPathOverrides,
-                attachments: task.isPeerTurn ? [] : resolvedAttachments,
-                memories,
-                assignedTasks,
-                signal: turnAbort.signal,
-                resumeSessionId,
-                onDelta: (delta) => {
+                executedTurns += 1;
+
+                const allAgents = waveAllAgents;
+                const allDepartments = waveAllDepartments;
+                const dept = allDepartments.find((d) => d.id === freshAgent.department_id);
+                const recentMessages = this.repo.listMessages(roomId, 30);
+                const cliPathOverrides = waveCliPathOverrides;
+                const memories = this.repo.getRelevantMemoriesForAgent(
+                  freshAgent.id,
+                  freshAgent.department_id,
+                  12,
+                  { roomId, maxChars: 2400 },
+                );
+                const assignedTasks = this.repo.listOpenTasksForAgent(freshAgent.id, 6);
+
+                this.setAndBroadcastStatus(freshAgent.id, 'thinking');
+
+                const tempId = `stream-${crypto.randomUUID().slice(0, 8)}`;
+                const adapter = getAdapter(freshAgent.adapter_type);
+                const expectedPreset = freshAgent.config.cliPreset || 'custom';
+                const expectedModel = freshAgent.config.model || null;
+                const expectedDir = freshAgent.config.workingDir || null;
+                const startSessionGen = this.getSessionGeneration(roomId, freshAgent.id);
+                const storedSession =
+                  freshAgent.adapter_type === 'local_cli' && freshAgent.config.cliSessionResume !== false
+                    ? this.repo.getCliSession(roomId, freshAgent.id)
+                    : undefined;
+                const resumeSessionId =
+                  storedSession &&
+                  storedSession.cli_preset === expectedPreset &&
+                  (storedSession.model ?? null) === expectedModel &&
+                  (storedSession.working_dir ?? null) === expectedDir
+                    ? storedSession.session_id
+                    : undefined;
+
+                const turnAbort = new AbortController();
+                const onFlowAbort = () => turnAbort.abort();
+                flowAbort.signal.addEventListener('abort', onFlowAbort, { once: true });
+                if (flowAbort.signal.aborted) {
+                  turnAbort.abort();
+                }
+
+                let deadlineExpired = false;
+                const deadlineTimer = setTimeout(() => {
+                  deadlineExpired = true;
+                  turnAbort.abort();
+                }, 120_000);
+                deadlineTimer.unref();
+                this.activeAgentAborts.set(freshAgent.id, turnAbort);
+
+                let pendingDelta = '';
+                let sentFirstDelta = false;
+                let deltaTimer: ReturnType<typeof setTimeout> | null = null;
+                const flushDelta = () => {
+                  if (deltaTimer) {
+                    clearTimeout(deltaTimer);
+                    deltaTimer = null;
+                  }
+                  if (!pendingDelta) return;
+                  const chunk = pendingDelta;
+                  pendingDelta = '';
                   this.hub.broadcast({
                     type: 'message:delta',
                     payload: {
@@ -941,253 +1237,393 @@ export class Orchestrator {
                       roomId,
                       agentId: freshAgent.id,
                       discussionId: discussion?.id ?? null,
-                      delta,
+                      delta: chunk,
                     },
                   });
-                },
-                onTrace: (step) => {
-                  this.hub.broadcast({
-                    type: 'message:trace',
-                    payload: {
-                      tempId,
+                };
+
+                let resultText = '';
+                let turnStatus: 'ok' | 'error' = 'ok';
+                let aborted = false;
+                let turnResult;
+                let turnCliDiagnostic: CliDiagnosticMeta | undefined;
+                try {
+                  this.setAndBroadcastStatus(freshAgent.id, 'working');
+                  turnResult = await adapter.runTurn({
+                    agent: freshAgent,
+                    department: dept,
+                    allAgents,
+                    allDepartments,
+                    recentMessages,
+                    triggerPrompt: task.prompt,
+                    isPeerTurn: task.isPeerTurn,
+                    hop: task.hop,
+                    maxHops,
+                    cliPathOverrides,
+                    attachments:
+                      task.isPeerTurn || freshAgent.adapter_type === 'mock'
+                        ? []
+                        : (resolvedAttachments ?? []),
+                    memories,
+                    assignedTasks,
+                    signal: turnAbort.signal,
+                    resumeSessionId,
+                    onSessionInvalidated: () => {
+                      if (
+                        !this.admissionPaused &&
+                        flowGen === this.runGeneration &&
+                        this.getSessionGeneration(roomId, freshAgent.id) === startSessionGen
+                      ) {
+                        this.repo.clearCliSession(roomId, freshAgent.id);
+                      }
+                    },
+                    onDelta: (delta) => {
+                      if (!delta) return;
+                      if (!sentFirstDelta) {
+                        sentFirstDelta = true;
+                        this.hub.broadcast({
+                          type: 'message:delta',
+                          payload: {
+                            tempId,
+                            roomId,
+                            agentId: freshAgent.id,
+                            discussionId: discussion?.id ?? null,
+                            delta,
+                          },
+                        });
+                        return;
+                      }
+                      pendingDelta += delta;
+                      if (!deltaTimer) {
+                        deltaTimer = setTimeout(flushDelta, SERVER_DELTA_COALESCE_MS);
+                        deltaTimer.unref();
+                      }
+                    },
+                    onTrace: (step) => {
+                      flushDelta();
+                      this.hub.broadcast({
+                        type: 'message:trace',
+                        payload: {
+                          tempId,
+                          roomId,
+                          agentId: freshAgent.id,
+                          discussionId: discussion?.id ?? null,
+                          step,
+                        },
+                      });
+                    },
+                  });
+                  resultText = turnResult.text;
+                } catch (err) {
+                  const msg = (err as Error).message;
+                  if (
+                    !deadlineExpired &&
+                    (turnAbort.signal.aborted || flowAbort.signal.aborted || msg.includes('操作已取消'))
+                  ) {
+                    aborted = true;
+                    flushDelta();
+                    this.hub.broadcast({ type: 'message:stream_done', payload: { tempId } });
+                    this.restoreStatusSafe(freshAgent.id);
+                    return;
+                  }
+                  if (err instanceof CliExecutionError) {
+                    turnCliDiagnostic = err.diagnostic;
+                  }
+                  turnStatus = 'error';
+                  resultText = deadlineExpired
+                    ? '（执行出错：Agent 响应超过 120 秒上限，已自动中止本轮执行）'
+                    : `（执行出错：${msg}）`;
+                  turnResult = { text: resultText, proposedActions: [], usageCost: 0 };
+                } finally {
+                  clearTimeout(deadlineTimer);
+                  if (deltaTimer) {
+                    clearTimeout(deltaTimer);
+                    deltaTimer = null;
+                  }
+                  flowAbort.signal.removeEventListener('abort', onFlowAbort);
+                  if (this.activeAgentAborts.get(freshAgent.id) === turnAbort) {
+                    this.activeAgentAborts.delete(freshAgent.id);
+                  }
+                }
+
+                flushDelta();
+
+                if (
+                  aborted ||
+                  this.admissionPaused ||
+                  flowAbort.signal.aborted ||
+                  flowGen !== this.runGeneration ||
+                  (discussion && this.repo.getDiscussion(discussion.id)?.status !== 'active')
+                ) {
+                  if (!aborted) {
+                    this.hub.broadcast({ type: 'message:stream_done', payload: { tempId } });
+                    this.restoreStatusSafe(freshAgent.id);
+                  }
+                  return;
+                }
+
+                this.hub.broadcast({ type: 'message:stream_done', payload: { tempId } });
+
+                if (
+                  freshAgent.adapter_type === 'local_cli' &&
+                  freshAgent.config.cliSessionResume !== false &&
+                  this.getSessionGeneration(roomId, freshAgent.id) === startSessionGen
+                ) {
+                  if (turnResult.cliSessionId) {
+                    this.repo.upsertCliSession({
                       roomId,
                       agentId: freshAgent.id,
-                      discussionId: discussion?.id ?? null,
-                      step,
-                    },
-                  });
-                },
-              });
-              resultText = turnResult.text;
-            } catch (err) {
-              const msg = (err as Error).message;
-              if (
-                !deadlineExpired &&
-                (turnAbort.signal.aborted || discussionAbort?.signal.aborted || msg.includes('操作已取消'))
-              ) {
-                aborted = true;
-                this.hub.broadcast({ type: 'message:stream_done', payload: { tempId } });
-                this.restoreStatus(freshAgent.id);
-                return;
-              }
-              if (err instanceof CliExecutionError) {
-                turnCliDiagnostic = err.diagnostic;
-              }
-              resultText = deadlineExpired
-                ? '（执行出错：Agent 响应超过 120 秒上限，已自动中止本轮执行）'
-                : `（执行出错：${msg}）`;
-              turnResult = { text: resultText, proposedActions: [], usageCost: 0 };
-            } finally {
-              clearTimeout(deadlineTimer);
-              discussionAbort?.signal.removeEventListener('abort', onDiscussionAbort);
-              if (this.activeAgentAborts.get(freshAgent.id) === turnAbort) {
-                this.activeAgentAborts.delete(freshAgent.id);
-              }
-            }
+                      cliPreset: expectedPreset,
+                      sessionId: turnResult.cliSessionId,
+                      model: expectedModel,
+                      workingDir: expectedDir,
+                    });
+                  } else if (turnResult.sessionInvalidated) {
+                    this.repo.clearCliSession(roomId, freshAgent.id);
+                  }
+                }
 
-            if (
-              aborted ||
-              discussionAbort?.signal.aborted ||
-              (discussion && this.repo.getDiscussion(discussion.id)?.status !== 'active')
-            ) {
-              if (!aborted) {
-                this.hub.broadcast({ type: 'message:stream_done', payload: { tempId } });
-                this.restoreStatus(freshAgent.id);
-              }
-              return;
-            }
+                if (turnResult.usageCost && turnResult.usageCost > 0) {
+                  const updatedAgent = this.repo.addAgentQuotaUsed(freshAgent.id, turnResult.usageCost);
+                  if (updatedAgent) {
+                    this.hub.broadcast({
+                      type: 'agent:quota_updated',
+                      payload: {
+                        agentId: updatedAgent.id,
+                        quota_used: updatedAgent.quota_used,
+                        quota_limit: updatedAgent.quota_limit,
+                      },
+                    });
+                  }
+                }
 
-            this.hub.broadcast({ type: 'message:stream_done', payload: { tempId } });
-
-            if (freshAgent.adapter_type === 'local_cli' && freshAgent.config.cliSessionResume !== false) {
-              if (turnResult.cliSessionId) {
-                this.repo.upsertCliSession({
-                  roomId,
-                  agentId: freshAgent.id,
-                  cliPreset: expectedPreset,
-                  sessionId: turnResult.cliSessionId,
-                  model: expectedModel,
-                  workingDir: expectedDir,
-                });
-              } else if (turnResult.sessionInvalidated) {
-                this.repo.clearCliSession(roomId, freshAgent.id);
-              }
-            }
-
-            if (turnResult.usageCost && turnResult.usageCost > 0) {
-              const updatedAgent = this.repo.addAgentQuotaUsed(freshAgent.id, turnResult.usageCost);
-              if (updatedAgent) {
-                this.hub.broadcast({
-                  type: 'agent:quota_updated',
-                  payload: {
-                    agentId: updatedAgent.id,
-                    quota_used: updatedAgent.quota_used,
-                    quota_limit: updatedAgent.quota_limit,
+                const outgoingMentions = this.resolveMentions(resultText, allAgents, allDepartments);
+                const savedMessage = this.repo.createMessage({
+                  room_id: roomId,
+                  sender_type: 'agent',
+                  sender_id: freshAgent.id,
+                  reply_to_id: task.replyToId,
+                  discussion_id: discussion?.id ?? null,
+                  kind: turnResult.taskCard ? 'task_card' : 'text',
+                  content: resultText,
+                  mentions: outgoingMentions.mentionNames,
+                  metadata: {
+                    adapterType: freshAgent.adapter_type,
+                    cost: turnResult.usageCost,
+                    ...(memories.length > 0 ? { usedMemoryIds: memories.map((m) => m.id) } : {}),
+                    ...(turnResult.taskCard ? { taskCard: turnResult.taskCard } : {}),
+                    ...(turnResult.traceSteps && turnResult.traceSteps.length > 0
+                      ? { traceSteps: turnResult.traceSteps }
+                      : {}),
+                    ...(turnResult.cliSessionId ? { cliSessionId: turnResult.cliSessionId } : {}),
+                    ...(turnResult.cliResumed ? { cliResumed: true } : {}),
+                    ...(typeof turnResult.durationMs === 'number'
+                      ? { durationMs: turnResult.durationMs }
+                      : {}),
+                    ...(turnCliDiagnostic ? { cliDiagnostic: turnCliDiagnostic } : {}),
                   },
                 });
-              }
-            }
+                this.hub.broadcast({ type: 'message:created', payload: savedMessage });
+                turnOutcomes.push({
+                  messageId: savedMessage.id,
+                  agentId: freshAgent.id,
+                  content: savedMessage.content,
+                  replyToId: task.replyToId,
+                  hop: task.hop,
+                  status: turnStatus,
+                });
 
-            const outgoingMentions = this.resolveMentions(resultText, allAgents, allDepartments);
-            const savedMessage = this.repo.createMessage({
-              room_id: roomId,
-              sender_type: 'agent',
-              sender_id: freshAgent.id,
-              reply_to_id: task.replyToId,
-              discussion_id: discussion?.id ?? null,
-              kind: turnResult.taskCard ? 'task_card' : 'text',
-              content: resultText,
-              mentions: outgoingMentions.mentionNames,
-              metadata: {
-                adapterType: freshAgent.adapter_type,
-                cost: turnResult.usageCost,
-                ...(memories.length > 0 ? { usedMemoryIds: memories.map((m) => m.id) } : {}),
-                ...(turnResult.taskCard ? { taskCard: turnResult.taskCard } : {}),
-                ...(turnResult.traceSteps && turnResult.traceSteps.length > 0
-                  ? { traceSteps: turnResult.traceSteps }
-                  : {}),
-                ...(turnResult.cliSessionId ? { cliSessionId: turnResult.cliSessionId } : {}),
-                ...(turnResult.cliResumed ? { cliResumed: true } : {}),
-                ...(typeof turnResult.durationMs === 'number'
-                  ? { durationMs: turnResult.durationMs }
-                  : {}),
-                ...(turnCliDiagnostic ? { cliDiagnostic: turnCliDiagnostic } : {}),
+                if (discussion) {
+                  const latestDisc = this.repo.getDiscussion(discussion.id) ?? discussion;
+                  const participants = Array.from(
+                    new Set([...latestDisc.participant_agent_ids, freshAgent.id]),
+                  );
+                  const nextCount = latestDisc.turn_count + 1;
+                  const summaryLine = this.buildDiscussionSummary(participants, allAgents, resultText);
+                  discussion = this.repo.updateDiscussion(discussion.id, {
+                    participant_agent_ids: participants,
+                    turn_count: nextCount,
+                    summary: summaryLine,
+                    expectedStatus: 'active',
+                  });
+                  if (discussion) {
+                    this.hub.broadcast({ type: 'discussion:updated', payload: discussion });
+                  }
+                }
+
+                // Check Permission Gate for any proposed controlled actions
+                let intercepted = false;
+                for (const proposed of turnResult.proposedActions) {
+                  const gateCheck = this.policyGate.requiresApproval(proposed, freshAgent);
+                  if (gateCheck.required) {
+                    intercepted = true;
+                    this.policyGate.interceptAction({
+                      roomId,
+                      agent: freshAgent,
+                      proposed,
+                      discussionId: discussion?.id ?? null,
+                    });
+                  } else {
+                    await this.policyGate.executeWithoutApproval({
+                      roomId,
+                      agent: freshAgent,
+                      proposed,
+                      discussionId: discussion?.id ?? null,
+                    });
+                  }
+                }
+
+                if (!intercepted) {
+                  this.restoreStatus(freshAgent.id);
+                }
+
+                this.logger?.log('agent.turn_completed', {
+                  agentId: freshAgent.id,
+                  adapterType: freshAgent.adapter_type,
+                  hop: task.hop,
+                  intercepted,
+                });
+
+                // Open Agent-to-Agent Collaboration check strictly within eligible room members
+                if (
+                  !intercepted &&
+                  task.hop < maxHops &&
+                  executedTurns < maxFlowTurns &&
+                  !flowAbort.signal.aborted &&
+                  !this.admissionPaused &&
+                  flowGen === this.runGeneration &&
+                  (!discussion || this.repo.getDiscussion(discussion.id)?.status === 'active')
+                ) {
+                  const { eligible: eligiblePeers } = this.getEligibleRoomAgents(roomId, allAgents, true);
+                  const eligiblePeerSet = new Set(eligiblePeers.map((a) => a.id));
+                  const peerTargets = new Map<string, AgentInternal>();
+                  for (const ag of outgoingMentions.agents) {
+                    if (ag.id !== freshAgent.id && eligiblePeerSet.has(ag.id)) {
+                      peerTargets.set(ag.id, ag);
+                    }
+                  }
+                  for (const d of outgoingMentions.departments) {
+                    const deptPeers = eligiblePeers.filter(
+                      (a) => a.department_id === d.id && a.id !== freshAgent.id,
+                    );
+                    if (deptPeers[0]) peerTargets.set(deptPeers[0].id, deptPeers[0]);
+                  }
+
+                  const nextPeers = Array.from(peerTargets.values());
+                  if (nextPeers.length > 0) {
+                    if (!discussion) {
+                      const participantIds = [freshAgent.id, ...nextPeers.map((p) => p.id)];
+                      discussion = this.repo.createDiscussion({
+                        room_id: roomId,
+                        trigger_message_id: savedMessage.id,
+                        participant_agent_ids: participantIds,
+                        summary: this.buildDiscussionSummary(participantIds, allAgents, resultText),
+                        turn_count: 0,
+                      });
+                      this.activeDiscussions.set(discussion.id, flowAbort);
+                      this.hub.broadcast({ type: 'discussion:created', payload: discussion });
+                    }
+
+                    const snippetPrompt = `${freshAgent.name} 在群里 @ 了你：\n${resultText}`;
+                    for (const peer of nextPeers) {
+                      const existingPeerEntry = nextWavePeers.get(peer.id);
+                      if (existingPeerEntry) {
+                        existingPeerEntry.prompts.push(snippetPrompt);
+                        existingPeerEntry.replyToId = savedMessage.id;
+                      } else {
+                        nextWavePeers.set(peer.id, {
+                          agent: peer,
+                          prompts: [snippetPrompt],
+                          replyToId: savedMessage.id,
+                          hop: task.hop + 1,
+                        });
+                      }
+                    }
+                  }
+                }
               },
+              { signal: flowAbort.signal, generation: flowGen },
+            ),
+          ),
+        );
+
+        // Release attachments after wave 1 completes so peer hops retain zero binary buffers
+        resolvedAttachments = null;
+
+        if (
+          nextWavePeers.size > 0 &&
+          !this.admissionPaused &&
+          !flowAbort.signal.aborted &&
+          flowGen === this.runGeneration &&
+          executedTurns < maxFlowTurns
+        ) {
+          for (const entry of nextWavePeers.values()) {
+            queue.push({
+              agent: entry.agent,
+              prompt: entry.prompts.join('\n\n---\n\n'),
+              replyToId: entry.replyToId,
+              isPeerTurn: true,
+              hop: entry.hop,
             });
-            this.hub.broadcast({ type: 'message:created', payload: savedMessage });
-
-            if (discussion) {
-              const latestDisc = this.repo.getDiscussion(discussion.id) ?? discussion;
-              const participants = Array.from(
-                new Set([...latestDisc.participant_agent_ids, freshAgent.id]),
-              );
-              const nextCount = latestDisc.turn_count + 1;
-              const summaryLine = this.buildDiscussionSummary(participants, allAgents, resultText);
-              discussion = this.repo.updateDiscussion(discussion.id, {
-                participant_agent_ids: participants,
-                turn_count: nextCount,
-                summary: summaryLine,
-              });
-              if (discussion) {
-                this.hub.broadcast({ type: 'discussion:updated', payload: discussion });
-              }
-            }
-
-            // Check Permission Gate for any proposed controlled actions
-            let intercepted = false;
-            for (const proposed of turnResult.proposedActions) {
-              const gateCheck = this.policyGate.requiresApproval(proposed, freshAgent);
-              if (gateCheck.required) {
-                intercepted = true;
-                this.policyGate.interceptAction({
-                  roomId,
-                  agent: freshAgent,
-                  proposed,
-                  discussionId: discussion?.id ?? null,
-                });
-              } else {
-                await this.policyGate.executeWithoutApproval({
-                  roomId,
-                  agent: freshAgent,
-                  proposed,
-                  discussionId: discussion?.id ?? null,
-                });
-              }
-            }
-
-            if (!intercepted) {
-              this.restoreStatus(freshAgent.id);
-            }
-
-            this.logger?.log('agent.turn_completed', {
-              agentId: freshAgent.id,
-              adapterType: freshAgent.adapter_type,
-              hop: task.hop,
-              intercepted,
-            });
-
-            // Open Agent-to-Agent Collaboration check strictly within eligible room members
-            if (
-              !intercepted &&
-              task.hop < maxHops &&
-              !discussionAbort?.signal.aborted &&
-              (!discussion || this.repo.getDiscussion(discussion.id)?.status === 'active')
-            ) {
-              const { eligible: eligiblePeers } = this.getEligibleRoomAgents(roomId, allAgents, true);
-              const eligiblePeerSet = new Set(eligiblePeers.map((a) => a.id));
-              const peerTargets = new Map<string, AgentInternal>();
-              for (const ag of outgoingMentions.agents) {
-                if (ag.id !== freshAgent.id && eligiblePeerSet.has(ag.id)) {
-                  peerTargets.set(ag.id, ag);
-                }
-              }
-              for (const d of outgoingMentions.departments) {
-                const deptPeers = eligiblePeers.filter(
-                  (a) => a.department_id === d.id && a.id !== freshAgent.id,
-                );
-                if (deptPeers[0]) peerTargets.set(deptPeers[0].id, deptPeers[0]);
-              }
-
-              const nextPeers = Array.from(peerTargets.values());
-              if (nextPeers.length > 0) {
-                if (!discussion) {
-                  discussionAbort = new AbortController();
-                  const participantIds = [freshAgent.id, ...nextPeers.map((p) => p.id)];
-                  discussion = this.repo.createDiscussion({
-                    room_id: roomId,
-                    trigger_message_id: savedMessage.id,
-                    participant_agent_ids: participantIds,
-                    summary: this.buildDiscussionSummary(participantIds, allAgents, resultText),
-                    turn_count: 0,
-                  });
-                  this.activeDiscussions.set(discussion.id, discussionAbort);
-                  this.hub.broadcast({ type: 'discussion:created', payload: discussion });
-                }
-
-                for (const peer of nextPeers) {
-                  queue.push({
-                    agent: peer,
-                    prompt: `${freshAgent.name} 在群里 @ 了你：\n${resultText}`,
-                    replyToId: savedMessage.id,
-                    isPeerTurn: true,
-                    hop: task.hop + 1,
-                  });
-                }
-              }
-            }
-          }),
-        ),
-      );
-    }
-
-    if (discussion) {
-      const completedDisc = discussion;
-      const latest = this.repo.getDiscussion(completedDisc.id);
-      if (latest && latest.status === 'active' && !discussionAbort?.signal.aborted) {
-        let finalSummary = latest.summary;
-        if (this.brain.getStatus().mode === 'live') {
-          const allMsgs = this.repo
-            .listMessages(roomId, 60)
-            .filter((m) => m.discussion_id === completedDisc.id);
-          if (allMsgs.length > 1) {
-            finalSummary = await this.brain.summarizeDiscussion(
-              allMsgs,
-              this.repo.listAgentsInternal(),
-            );
-          }
-        }
-        if (!discussionAbort?.signal.aborted) {
-          const completed = this.repo.updateDiscussion(completedDisc.id, {
-            status: 'completed',
-            summary: finalSummary,
-            expectedStatus: 'active',
-          });
-          if (completed) {
-            this.hub.broadcast({ type: 'discussion:updated', payload: completed });
           }
         }
       }
-      this.activeDiscussions.delete(completedDisc.id);
+
+      if (discussion) {
+        const completedDisc = discussion;
+        const latest = this.repo.getDiscussion(completedDisc.id);
+        if (
+          latest &&
+          latest.status === 'active' &&
+          !flowAbort.signal.aborted &&
+          !this.admissionPaused &&
+          flowGen === this.runGeneration
+        ) {
+          let finalSummary = latest.summary;
+          if (this.brain.getStatus().mode === 'live') {
+            const allMsgs = this.repo
+              .listMessages(roomId, 60)
+              .filter((m) => m.discussion_id === completedDisc.id);
+            if (allMsgs.length > 1) {
+              finalSummary = await this.brain.summarizeDiscussion(
+                allMsgs,
+                this.repo.listAgentsInternal(),
+                flowAbort.signal,
+              );
+            }
+          }
+          if (!flowAbort.signal.aborted && !this.admissionPaused && flowGen === this.runGeneration) {
+            const completed = this.repo.updateDiscussion(completedDisc.id, {
+              status: 'completed',
+              summary: finalSummary,
+              expectedStatus: 'active',
+            });
+            if (completed) {
+              this.hub.broadcast({ type: 'discussion:updated', payload: completed });
+            }
+          }
+        }
+        if (this.activeDiscussions.get(completedDisc.id) === flowAbort) {
+          this.activeDiscussions.delete(completedDisc.id);
+        }
+      }
+
+      return { turns: turnOutcomes, aborted: flowAbort.signal.aborted };
+    } finally {
+      if (ownsFlowAbort) {
+        this.activeFlows.delete(flowAbort);
+      }
+      if (discussion && this.activeDiscussions.get(discussion.id) === flowAbort) {
+        this.activeDiscussions.delete(discussion.id);
+      }
+    }
+  }
+
+  private restoreStatusSafe(agentId: string): void {
+    try {
+      this.restoreStatus(agentId);
+    } catch {
+      // ignore if DB swapped or closed during restore/shutdown
     }
   }
 

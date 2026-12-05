@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { CliModelOption, CliModelsResponse, ModelTier } from '../../shared/types.ts';
-import { discoverLocalClisSync } from './discover.ts';
+import { getCliDriverSpec } from './cliDrivers.ts';
+import { awaitShellPathReady, findDriverExecutable } from './discover.ts';
 
 function stripAnsi(str: string): string {
   return str.replace(/\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g, '');
@@ -712,7 +713,25 @@ export const CATALOG_CLI_MODELS: Record<string, CliModelOption[]> = {
 };
 
 const modelCache = new Map<string, { value: CliModelsResponse; ts: number }>();
+const modelInFlight = new Map<string, Promise<CliModelsResponse>>();
 const MODEL_CACHE_TTL_MS = 60_000;
+const MAX_MODEL_CACHE_ENTRIES = 64;
+
+function setModelCacheEntry(key: string, value: CliModelsResponse): void {
+  const now = Date.now();
+  if (modelCache.has(key)) modelCache.delete(key);
+  modelCache.set(key, { value, ts: now });
+  if (modelCache.size > MAX_MODEL_CACHE_ENTRIES) {
+    for (const [k, v] of modelCache) {
+      if (now - v.ts >= MODEL_CACHE_TTL_MS) modelCache.delete(k);
+    }
+    while (modelCache.size > MAX_MODEL_CACHE_ENTRIES) {
+      const oldest = modelCache.keys().next().value;
+      if (oldest === undefined) break;
+      modelCache.delete(oldest);
+    }
+  }
+}
 
 function runModelCmd(binaryPath: string, args: string[], timeoutMs = 4500): Promise<{ stdout: string; stderr: string; ok: boolean }> {
   return new Promise((resolve) => {
@@ -827,11 +846,12 @@ export async function probeCliModels(
   preset: string,
   opts?: { overrides?: Record<string, string>; forceRefresh?: boolean },
 ): Promise<CliModelsResponse> {
-  const cleanPreset = preset.trim() || 'custom';
-  const discovered = discoverLocalClisSync(opts?.overrides || {});
-  const cli = discovered.find((c) => c.id === cleanPreset);
-  const bin = cli?.binaryPath || null;
-  const cacheKey = `${cleanPreset}:${bin || 'none'}`;
+  await awaitShellPathReady();
+  const rawPreset = preset.trim().toLowerCase();
+  const knownDriver = getCliDriverSpec(rawPreset);
+  const cleanPreset = knownDriver ? knownDriver.id : 'custom';
+  const overridePath = knownDriver ? opts?.overrides?.[cleanPreset]?.trim() || '' : '';
+  const cacheKey = `${cleanPreset}:${overridePath}`;
 
   if (!opts?.forceRefresh) {
     const hit = modelCache.get(cacheKey);
@@ -840,55 +860,69 @@ export async function probeCliModels(
     }
   }
 
-  let models: CliModelOption[] = [];
-  let source: 'live' | 'catalog' = 'catalog';
-  let authWarning: string | null = null;
+  const inFlightKey = `${cacheKey}:${opts?.forceRefresh ? '1' : '0'}`;
+  const pending = modelInFlight.get(inFlightKey);
+  if (pending) {
+    return pending;
+  }
 
-  if (bin) {
-    if (cleanPreset === 'agy') {
-      const res = await runModelCmd(bin, ['models']);
-      models = parseAgyModelsOutput(`${res.stdout}\n${res.stderr}`);
-    } else if (cleanPreset === 'gemini') {
-      const res = await runModelCmd(bin, ['--list-models']);
-      models = parseGeminiModelsOutput(`${res.stdout}\n${res.stderr}`);
-    } else if (cleanPreset === 'codex') {
-      models = probeCodexLocalModels();
-    } else if (cleanPreset === 'claude') {
-      models = await probeClaudeLocalModels(bin);
-    } else if (cleanPreset === 'opencode') {
-      const res = await runModelCmd(bin, ['models']);
-      models = parseOpencodeModelsOutput(`${res.stdout}\n${res.stderr}`);
-    } else if (cleanPreset === 'openclaw') {
-      const res = await runModelCmd(bin, ['models', 'list']);
-      const parsed = parseOpenclawModelsOutput(`${res.stdout}\n${res.stderr}`);
-      models = parsed.models;
-      if (parsed.authWarning) authWarning = parsed.authWarning;
-    } else if (cleanPreset === 'kiro') {
-      const res = await runModelCmd(bin, ['chat', '--list-models']);
-      const parsed = parseKiroModelsOutput(`${res.stdout}\n${res.stderr}`);
-      models = parsed.models;
-      if (parsed.authWarning) authWarning = parsed.authWarning;
-    } else if (cleanPreset === 'ollama') {
-      const parsed = await probeOllamaLiveModels();
-      models = parsed.models;
-      if (parsed.authWarning) authWarning = parsed.authWarning;
+  const job = (async (): Promise<CliModelsResponse> => {
+    const bin = knownDriver ? findDriverExecutable(cleanPreset, overridePath) : null;
+    let models: CliModelOption[] = [];
+    let source: 'live' | 'catalog' = 'catalog';
+    let authWarning: string | null = null;
+
+    if (bin) {
+      if (cleanPreset === 'agy') {
+        const res = await runModelCmd(bin, ['models']);
+        models = parseAgyModelsOutput(`${res.stdout}\n${res.stderr}`);
+      } else if (cleanPreset === 'gemini') {
+        const res = await runModelCmd(bin, ['--list-models']);
+        models = parseGeminiModelsOutput(`${res.stdout}\n${res.stderr}`);
+      } else if (cleanPreset === 'codex') {
+        models = probeCodexLocalModels();
+      } else if (cleanPreset === 'claude') {
+        models = await probeClaudeLocalModels(bin);
+      } else if (cleanPreset === 'opencode') {
+        const res = await runModelCmd(bin, ['models']);
+        models = parseOpencodeModelsOutput(`${res.stdout}\n${res.stderr}`);
+      } else if (cleanPreset === 'openclaw') {
+        const res = await runModelCmd(bin, ['models', 'list']);
+        const parsed = parseOpenclawModelsOutput(`${res.stdout}\n${res.stderr}`);
+        models = parsed.models;
+        if (parsed.authWarning) authWarning = parsed.authWarning;
+      } else if (cleanPreset === 'kiro') {
+        const res = await runModelCmd(bin, ['chat', '--list-models']);
+        const parsed = parseKiroModelsOutput(`${res.stdout}\n${res.stderr}`);
+        models = parsed.models;
+        if (parsed.authWarning) authWarning = parsed.authWarning;
+      } else if (cleanPreset === 'ollama') {
+        const parsed = await probeOllamaLiveModels();
+        models = parsed.models;
+        if (parsed.authWarning) authWarning = parsed.authWarning;
+      }
     }
-  }
 
-  if (models.length > 0) {
-    source = 'live';
-  } else {
-    models = CATALOG_CLI_MODELS[cleanPreset] || [];
-    source = 'catalog';
-  }
+    if (models.length > 0) {
+      source = 'live';
+    } else {
+      models = CATALOG_CLI_MODELS[cleanPreset] || [];
+      source = 'catalog';
+    }
 
-  const result: CliModelsResponse = {
-    preset: cleanPreset,
-    models,
-    source,
-    authWarning,
-    fetchedAt: new Date().toISOString(),
-  };
-  modelCache.set(cacheKey, { value: result, ts: Date.now() });
-  return result;
+    const result: CliModelsResponse = {
+      preset: cleanPreset,
+      models,
+      source,
+      authWarning,
+      fetchedAt: new Date().toISOString(),
+    };
+    setModelCacheEntry(cacheKey, result);
+    return result;
+  })().finally(() => {
+    modelInFlight.delete(inFlightKey);
+  });
+
+  modelInFlight.set(inFlightKey, job);
+  return job;
 }

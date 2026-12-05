@@ -100,8 +100,7 @@ export class AuthManager {
 
   isPasswordEnabled(): boolean {
     if (this.repo.secrets.corrupted) return true;
-    const settings = this.repo.getSettings();
-    return Boolean(settings.passwordEnabled && this.repo.secrets.getPasswordHash());
+    return Boolean(this.repo.secrets.getPasswordHash());
   }
 
   createSessionToken(): string {
@@ -119,10 +118,10 @@ export class AuthManager {
     return `${payload}.${sig}`;
   }
 
-  verifySessionToken(token?: string): boolean {
-    if (!token) return false;
+  getSessionExpiryMs(token?: string, nowMs = Date.now()): number | null {
+    if (!token) return null;
     const dot = token.indexOf('.');
-    if (dot <= 0) return false;
+    if (dot <= 0) return null;
     const payload = token.slice(0, dot);
     const sig = token.slice(dot + 1);
     const expectedSig = crypto
@@ -131,27 +130,38 @@ export class AuthManager {
       .digest('base64url');
     const a = Buffer.from(sig);
     const b = Buffer.from(expectedSig);
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
 
     try {
       const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
         iat?: number;
         epoch?: number;
       };
-      if (parsed.epoch !== this.repo.secrets.getSessionEpoch()) return false;
-      if (typeof parsed.iat !== 'number') return false;
-      if (Date.now() - parsed.iat > SESSION_MAX_AGE_SEC * 1000) return false;
-      return true;
+      if (parsed.epoch !== this.repo.secrets.getSessionEpoch()) return null;
+      if (typeof parsed.iat !== 'number') return null;
+      const expiresAtMs = parsed.iat + SESSION_MAX_AGE_SEC * 1000;
+      if (nowMs >= expiresAtMs) return null;
+      return expiresAtMs;
     } catch {
-      return false;
+      return null;
     }
   }
 
-  isRequestAuthenticated(req: Pick<http.IncomingMessage, 'headers'>): boolean {
+  getRequestSessionExpiryMs(req: Pick<http.IncomingMessage, 'headers'>, nowMs = Date.now()): number | null {
+    if (this.repo.secrets.corrupted || !this.isPasswordEnabled()) return null;
+    const cookies = parseCookies(req.headers.cookie);
+    return this.getSessionExpiryMs(cookies[SESSION_COOKIE_NAME], nowMs);
+  }
+
+  verifySessionToken(token?: string, nowMs = Date.now()): boolean {
+    return this.getSessionExpiryMs(token, nowMs) !== null;
+  }
+
+  isRequestAuthenticated(req: Pick<http.IncomingMessage, 'headers'>, nowMs = Date.now()): boolean {
     if (this.repo.secrets.corrupted) return false;
     if (!this.isPasswordEnabled()) return true;
     const cookies = parseCookies(req.headers.cookie);
-    return this.verifySessionToken(cookies[SESSION_COOKIE_NAME]);
+    return this.verifySessionToken(cookies[SESSION_COOKIE_NAME], nowMs);
   }
 
   setSessionCookie(res: Response, req?: Pick<http.IncomingMessage, 'headers'> & { secure?: boolean }): void {

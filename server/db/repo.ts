@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import crypto from 'node:crypto';
 import type {
   AdapterType,
@@ -30,7 +30,7 @@ import type {
 } from '../../shared/types.ts';
 import { plainRow, plainRows } from './client.ts';
 import { initSchemaAndSeed } from './schema.ts';
-import { inferProviderId, maskSecretKey, SecretsStore } from './secrets.ts';
+import { defaultBaseUrlForAdapter, inferProviderId, maskSecretKey, normalizeUrlOrigin, SecretsStore } from './secrets.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
 
 export interface AgentRow {
@@ -225,10 +225,20 @@ export class OfficeRepo {
   private db: DatabaseSync;
   public readonly secrets: SecretsStore;
   private txDepth = 0;
+  private stmtCache = new Map<string, StatementSync>();
 
   constructor(db: DatabaseSync, secrets?: SecretsStore) {
     this.db = db;
     this.secrets = secrets ?? new SecretsStore(':memory:');
+  }
+
+  private stmt(sql: string): StatementSync {
+    let cached = this.stmtCache.get(sql);
+    if (!cached) {
+      cached = this.db.prepare(sql);
+      this.stmtCache.set(sql, cached);
+    }
+    return cached;
   }
 
   getDb(): DatabaseSync {
@@ -270,6 +280,7 @@ export class OfficeRepo {
   }
 
   rebindDatabase(newDb: DatabaseSync): void {
+    this.stmtCache.clear();
     try {
       this.db.close();
     } catch {
@@ -280,18 +291,14 @@ export class OfficeRepo {
   }
 
   getSnapshot(): OfficeSnapshot {
-    const messages = this.listMessages('room-main', 150);
-    const totalRow = plainRow<{ c: number }>(
-      this.db.prepare("SELECT COUNT(*) AS c FROM messages WHERE room_id = 'room-main'").get(),
-    );
-    const hasMoreMessages = (totalRow?.c ?? messages.length) > messages.length;
+    const mainPage = this.listMessagesPage({ roomId: 'room-main', limit: 150 });
     return {
       rooms: this.listRooms(),
       departments: this.listDepartments(),
       agents: this.listAgentsPublic(),
       discussions: this.listAllDiscussions(),
-      messages,
-      hasMoreMessages,
+      messages: mainPage.messages,
+      hasMoreMessages: mainPage.hasMore,
       approvals: this.listAllApprovals(),
       tasks: this.listTasks(),
       memories: this.listMemories(),
@@ -339,10 +346,8 @@ export class OfficeRepo {
         // ignore invalid row
       }
     }
-    // Keep passwordEnabled strictly consistent with whether a password hash exists
-    if (!this.secrets.getPasswordHash()) {
-      merged.passwordEnabled = false;
-    }
+    // Keep passwordEnabled strictly derived from the authoritative secrets store lock
+    merged.passwordEnabled = Boolean(this.secrets.getPasswordHash()) || this.secrets.corrupted;
     return merged as unknown as OfficeSettings;
   }
 
@@ -439,7 +444,7 @@ export class OfficeRepo {
     memberAgentIds?: string[];
   }): Room {
     return this.transaction(() => {
-      const id = `room-mtg-${crypto.randomUUID().slice(0, 8)}`;
+      const id = `room-mtg-${crypto.randomUUID()}`;
       const now = new Date().toISOString();
       const cleanTopic = input.topic.trim() || '专题讨论';
       const cleanName = (input.name || cleanTopic).trim().slice(0, 32) || '专题会议室';
@@ -509,7 +514,7 @@ export class OfficeRepo {
   }
 
   createDepartment(input: { name: string; color: string; description?: string }): Department {
-    const id = `dept-${crypto.randomUUID().slice(0, 8)}`;
+    const id = `dept-${crypto.randomUUID()}`;
     const maxOrder = plainRow<{ m: number | null }>(
       this.db.prepare('SELECT MAX(floor_zone_order) AS m FROM departments').get(),
     );
@@ -553,25 +558,25 @@ export class OfficeRepo {
 
   listAgentsInternal(): AgentInternal[] {
     const rows = plainRows<AgentRow>(
-      this.db.prepare('SELECT * FROM agents ORDER BY department_id ASC, desk_slot ASC, created_at ASC').all(),
+      this.stmt('SELECT * FROM agents ORDER BY department_id ASC, desk_slot ASC, created_at ASC').all(),
     );
     return rows.map((r) => toInternalAgent(r, this.secrets));
   }
 
   listAgentsPublic(): AgentPublic[] {
     const rows = plainRows<AgentRow>(
-      this.db.prepare('SELECT * FROM agents ORDER BY department_id ASC, desk_slot ASC, created_at ASC').all(),
+      this.stmt('SELECT * FROM agents ORDER BY department_id ASC, desk_slot ASC, created_at ASC').all(),
     );
     return rows.map((r) => toPublicAgent(r, this.secrets));
   }
 
   getAgentInternal(id: string): AgentInternal | undefined {
-    const row = plainRow<AgentRow>(this.db.prepare('SELECT * FROM agents WHERE id = ?').get(id));
+    const row = plainRow<AgentRow>(this.stmt('SELECT * FROM agents WHERE id = ?').get(id));
     return row ? toInternalAgent(row, this.secrets) : undefined;
   }
 
   getAgentPublic(id: string): AgentPublic | undefined {
-    const row = plainRow<AgentRow>(this.db.prepare('SELECT * FROM agents WHERE id = ?').get(id));
+    const row = plainRow<AgentRow>(this.stmt('SELECT * FROM agents WHERE id = ?').get(id));
     return row ? toPublicAgent(row, this.secrets) : undefined;
   }
 
@@ -585,7 +590,7 @@ export class OfficeRepo {
     quota_limit?: number;
     avatar_seed?: string;
   }): AgentPublic {
-    const id = `agent-${crypto.randomUUID().slice(0, 8)}`;
+    const id = `agent-${crypto.randomUUID()}`;
     const maxSlot = plainRow<{ m: number | null }>(
       this.db.prepare('SELECT MAX(desk_slot) AS m FROM agents WHERE department_id = ?').get(input.department_id),
     );
@@ -593,7 +598,9 @@ export class OfficeRepo {
     const now = new Date().toISOString();
     const rawKey = input.config?.apiKey?.trim();
     if (rawKey) {
-      this.secrets.setAgentKey(id, rawKey);
+      const boundUrl =
+        input.config?.baseUrl?.trim() || defaultBaseUrlForAdapter(input.adapter_type, input.config?.baseUrl);
+      this.secrets.setAgentKey(id, rawKey, boundUrl);
     }
     const cleanConfig = stripApiKeyFromConfig(input.config);
     const defaultQuota = input.quota_limit ?? this.getSettings().defaultQuotaLimit;
@@ -637,9 +644,6 @@ export class OfficeRepo {
   ): AgentPublic | undefined {
     const existing = this.getAgentInternal(id);
     if (!existing) return undefined;
-    if (patch.config?.apiKey && patch.config.apiKey.trim()) {
-      this.secrets.setAgentKey(id, patch.config.apiKey.trim());
-    }
     let mergedConfig = stripApiKeyFromConfig(
       patch.config ? { ...existing.config, ...patch.config } : existing.config,
     );
@@ -665,6 +669,18 @@ export class OfficeRepo {
     }
 
     const nextAdapterType = patch.adapter_type ?? existing.adapter_type;
+    const oldBoundUrl =
+      existing.config.baseUrl?.trim() || defaultBaseUrlForAdapter(existing.adapter_type, existing.config.baseUrl);
+    const newBoundUrl =
+      mergedConfig.baseUrl?.trim() || defaultBaseUrlForAdapter(nextAdapterType, mergedConfig.baseUrl);
+    const oldOrigin = normalizeUrlOrigin(oldBoundUrl);
+    const newOrigin = normalizeUrlOrigin(newBoundUrl);
+
+    if (patch.config?.apiKey && patch.config.apiKey.trim()) {
+      this.secrets.setAgentKey(id, patch.config.apiKey.trim(), newBoundUrl);
+    } else if (oldOrigin !== newOrigin || nextAdapterType !== existing.adapter_type) {
+      this.secrets.deleteAgentKey(id);
+    }
     const runtimeChanged =
       nextAdapterType !== existing.adapter_type ||
       (mergedConfig.cliPreset || 'custom') !== (existing.config.cliPreset || 'custom') ||
@@ -752,7 +768,7 @@ export class OfficeRepo {
     summary: string;
     turn_count?: number;
   }): Discussion {
-    const id = `disc-${crypto.randomUUID().slice(0, 8)}`;
+    const id = `disc-${crypto.randomUUID()}`;
     const now = new Date().toISOString();
     this.db
       .prepare(
@@ -815,11 +831,23 @@ export class OfficeRepo {
   listMessages(roomId: string, limit = 150): Message[] {
     const safeLimit = Math.max(1, Math.min(limit, 100000));
     const rows = plainRows<MessageRow>(
-      this.db
-        .prepare('SELECT * FROM messages WHERE room_id = ? ORDER BY rowid DESC LIMIT ?')
-        .all(roomId, safeLimit),
+      this.stmt('SELECT * FROM messages WHERE room_id = ? ORDER BY rowid DESC LIMIT ?').all(
+        roomId,
+        safeLimit,
+      ),
     );
     return rows.reverse().map(toMessage);
+  }
+
+  listMessagesAfterRowId(afterRowId = 0, limit = 500): Array<{ rowid: number; message: Message }> {
+    const safeLimit = Math.max(1, Math.min(limit, 5000));
+    const rows = plainRows<MessageRow & { _rid: number }>(
+      this.stmt('SELECT rowid AS _rid, * FROM messages WHERE rowid > ? ORDER BY rowid ASC LIMIT ?').all(
+        afterRowId,
+        safeLimit,
+      ),
+    );
+    return rows.map((r) => ({ rowid: r._rid, message: toMessage(r) }));
   }
 
   listMessagesPage(opts: {
@@ -881,7 +909,7 @@ export class OfficeRepo {
   }
 
   getMessage(id: string): Message | undefined {
-    const row = plainRow<MessageRow>(this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id));
+    const row = plainRow<MessageRow>(this.stmt('SELECT * FROM messages WHERE id = ?').get(id));
     return row ? toMessage(row) : undefined;
   }
 
@@ -897,27 +925,25 @@ export class OfficeRepo {
     mentions?: string[];
     metadata?: MessageMetadata | null;
   }): Message {
-    const id = input.id || `msg-${crypto.randomUUID().slice(0, 8)}`;
+    const id = input.id || `msg-${crypto.randomUUID()}`;
     const now = new Date().toISOString();
-    this.db
-      .prepare(
-        `INSERT INTO messages (
-          id, room_id, sender_type, sender_id, reply_to_id, discussion_id, kind, content, mentions_json, metadata_json, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        id,
-        input.room_id,
-        input.sender_type,
-        input.sender_id,
-        input.reply_to_id ?? null,
-        input.discussion_id ?? null,
-        input.kind ?? 'text',
-        input.content,
-        JSON.stringify(input.mentions ?? []),
-        input.metadata ? JSON.stringify(input.metadata) : null,
-        now,
-      );
+    this.stmt(
+      `INSERT INTO messages (
+        id, room_id, sender_type, sender_id, reply_to_id, discussion_id, kind, content, mentions_json, metadata_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      input.room_id,
+      input.sender_type,
+      input.sender_id,
+      input.reply_to_id ?? null,
+      input.discussion_id ?? null,
+      input.kind ?? 'text',
+      input.content,
+      JSON.stringify(input.mentions ?? []),
+      input.metadata ? JSON.stringify(input.metadata) : null,
+      now,
+    );
     return this.getMessage(id)!;
   }
 
@@ -977,7 +1003,7 @@ export class OfficeRepo {
     summary: string;
     payload: Record<string, unknown>;
   }): ApprovalRequest {
-    const id = input.id || `appr-${crypto.randomUUID().slice(0, 8)}`;
+    const id = input.id || `appr-${crypto.randomUUID()}`;
     const now = new Date().toISOString();
     this.db
       .prepare(
@@ -1028,14 +1054,23 @@ export class OfficeRepo {
   listTasks(roomId?: string): TaskItem[] {
     if (roomId) {
       return plainRows<TaskItem>(
-        this.db.prepare('SELECT * FROM tasks WHERE room_id = ? ORDER BY created_at DESC').all(roomId),
+        this.stmt('SELECT * FROM tasks WHERE room_id = ? ORDER BY created_at DESC').all(roomId),
       );
     }
-    return plainRows<TaskItem>(this.db.prepare('SELECT * FROM tasks ORDER BY created_at DESC').all());
+    return plainRows<TaskItem>(this.stmt('SELECT * FROM tasks ORDER BY created_at DESC').all());
+  }
+
+  listOpenTasksForAgent(agentId: string, limit = 6): TaskItem[] {
+    const safeLimit = Math.max(1, Math.min(limit, 50));
+    return plainRows<TaskItem>(
+      this.stmt(
+        "SELECT * FROM tasks WHERE assignee_agent_id = ? AND status != 'done' ORDER BY created_at DESC LIMIT ?",
+      ).all(agentId, safeLimit),
+    );
   }
 
   getTask(id: string): TaskItem | undefined {
-    return plainRow<TaskItem>(this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(id));
+    return plainRow<TaskItem>(this.stmt('SELECT * FROM tasks WHERE id = ?').get(id));
   }
 
   createTask(input: {
@@ -1049,7 +1084,7 @@ export class OfficeRepo {
     source_message_id?: string | null;
     deliverable_summary?: string | null;
   }): TaskItem {
-    const id = `task-${crypto.randomUUID().slice(0, 8)}`;
+    const id = `task-${crypto.randomUUID()}`;
     const now = new Date().toISOString();
     this.db
       .prepare(
@@ -1253,7 +1288,7 @@ export class OfficeRepo {
     source_room_id?: string | null;
     superseded_by?: string | null;
   }): MemoryItem {
-    const id = `mem-${crypto.randomUUID().slice(0, 8)}`;
+    const id = `mem-${crypto.randomUUID()}`;
     const now = new Date().toISOString();
     this.db
       .prepare(

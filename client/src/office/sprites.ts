@@ -56,30 +56,67 @@ function toHex(r: number, g: number, b: number): string {
   );
 }
 
+const MAX_COLOR_CACHE = 512;
+const mixHexCache = new Map<string, string>();
+const shadeHexCache = new Map<string, string>();
+const rampCache = new Map<string, ColorRamp>();
+const appearanceCache = new Map<
+  string,
+  {
+    skin: string;
+    skinShadow: string;
+    skinOutline: string;
+    hairVariant: 0 | 1 | 2;
+    hairColor: string;
+  }
+>();
+
+function setBoundedMap<V>(map: Map<string, V>, key: string, value: V, limit = MAX_COLOR_CACHE): V {
+  if (map.size >= limit) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+  return value;
+}
+
 export function mixHex(baseHex: string, tintHex: string, weight: number): string {
+  const key = `${baseHex}|${tintHex}|${weight}`;
+  const cached = mixHexCache.get(key);
+  if (cached !== undefined) return cached;
   const [r1, g1, b1] = parseHex(baseHex);
   const [r2, g2, b2] = parseHex(tintHex);
-  return toHex(
-    r1 * (1 - weight) + r2 * weight,
-    g1 * (1 - weight) + g2 * weight,
-    b1 * (1 - weight) + b2 * weight,
+  return setBoundedMap(
+    mixHexCache,
+    key,
+    toHex(
+      r1 * (1 - weight) + r2 * weight,
+      g1 * (1 - weight) + g2 * weight,
+      b1 * (1 - weight) + b2 * weight,
+    ),
   );
 }
 
 export function shadeHex(hex: string, factor: number): string {
+  const key = `${hex}|${factor}`;
+  const cached = shadeHexCache.get(key);
+  if (cached !== undefined) return cached;
   const [r, g, b] = parseHex(hex);
-  return toHex(r * factor, g * factor, b * factor);
+  return setBoundedMap(shadeHexCache, key, toHex(r * factor, g * factor, b * factor));
 }
 
 export function makeRamp(baseHex: string): ColorRamp {
+  const cached = rampCache.get(baseHex);
+  if (cached) return cached;
   const outline = shadeHex(baseHex, 0.54);
-  return {
+  const ramp: ColorRamp = {
     light: mixHex(baseHex, '#FFFFFF', 0.22),
     base: toHex(...parseHex(baseHex)),
     shadow: shadeHex(baseHex, 0.78),
     // Never pure black: always a dark shade of its own base color
     outline: outline === '#000000' ? '#161920' : outline,
   };
+  return setBoundedMap(rampCache, baseHex, ramp);
 }
 
 export function tileToneVariant(u: number, v: number, baseHex: string): string {
@@ -115,17 +152,19 @@ export function getAgentAppearance(agentId: string): {
   hairVariant: 0 | 1 | 2;
   hairColor: string;
 } {
+  const cached = appearanceCache.get(agentId);
+  if (cached) return cached;
   const h = hashAgentId(agentId);
   const skin = PALETTE.skinTones[h % PALETTE.skinTones.length];
   const hairVariant = ((h >>> 3) % 3) as 0 | 1 | 2;
   const hairColor = HAIR_COLORS[(h >>> 6) % HAIR_COLORS.length];
-  return {
+  return setBoundedMap(appearanceCache, agentId, {
     skin,
     skinShadow: shadeHex(skin, 0.84),
     skinOutline: shadeHex(skin, 0.56),
     hairVariant,
     hairColor,
-  };
+  });
 }
 
 // Helper to normalize/assert exact width for hand-authored rows if needed
@@ -1840,6 +1879,48 @@ export const SPRITE_APPROVAL_PODIUM = padRows(
 // ---------------------------------------------------------------------------
 // Pixel Blitter & Grounding Shadows (strictly integer coordinates)
 // ---------------------------------------------------------------------------
+interface CompiledSpan {
+  row: number;
+  col: number;
+  len: number;
+  ch: string;
+}
+
+interface CompiledSpriteData {
+  normal: CompiledSpan[];
+  flipped: CompiledSpan[];
+}
+
+const compiledSpriteCache = new WeakMap<PixelMap, CompiledSpriteData>();
+
+function compileSprite(map: PixelMap): CompiledSpriteData {
+  const cached = compiledSpriteCache.get(map);
+  if (cached) return cached;
+
+  const normal: CompiledSpan[] = [];
+  const flipped: CompiledSpan[] = [];
+  for (let row = 0; row < map.length; row++) {
+    const line = map[row];
+    const width = line.length;
+    let col = 0;
+    while (col < width) {
+      const ch = line[col];
+      if (ch === '.' || ch === ' ') {
+        col++;
+        continue;
+      }
+      let run = 1;
+      while (col + run < width && line[col + run] === ch) run++;
+      normal.push({ row, col, len: run, ch });
+      flipped.push({ row, col: width - col - run, len: run, ch });
+      col += run;
+    }
+  }
+  const compiled = { normal, flipped };
+  compiledSpriteCache.set(map, compiled);
+  return compiled;
+}
+
 export function drawSprite(
   ctx: CanvasRenderingContext2D,
   map: PixelMap,
@@ -1856,38 +1937,19 @@ export function drawSprite(
   const prevAlpha = ctx.globalAlpha;
   if (alpha !== 1) ctx.globalAlpha = prevAlpha * alpha;
 
-  for (let row = 0; row < map.length; row++) {
-    const line = map[row];
-    const width = line.length;
-    if (!flipX) {
-      let col = 0;
-      while (col < width) {
-        const ch = line[col];
-        if (ch === '.' || ch === ' ') {
-          col++;
-          continue;
-        }
-        const color = colorTable[ch];
-        if (!color) {
-          col++;
-          continue;
-        }
-        let run = 1;
-        while (col + run < width && line[col + run] === ch) run++;
-        ctx.fillStyle = color;
-        ctx.fillRect(ix + col, iy + row, run, 1);
-        col += run;
-      }
-    } else {
-      for (let col = 0; col < width; col++) {
-        const ch = line[width - 1 - col];
-        if (ch === '.' || ch === ' ') continue;
-        const color = colorTable[ch];
-        if (!color) continue;
-        ctx.fillStyle = color;
-        ctx.fillRect(ix + col, iy + row, 1, 1);
-      }
+  const compiled = compileSprite(map);
+  const spans = flipX ? compiled.flipped : compiled.normal;
+  let lastColor = '';
+
+  for (let i = 0; i < spans.length; i++) {
+    const s = spans[i];
+    const color = colorTable[s.ch];
+    if (!color) continue;
+    if (color !== lastColor) {
+      ctx.fillStyle = color;
+      lastColor = color;
     }
+    ctx.fillRect(ix + s.col, iy + s.row, s.len, 1);
   }
 
   if (alpha !== 1) ctx.globalAlpha = prevAlpha;

@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow';
 import type { AgentPublic, AttachmentRef, Department, Discussion, Message } from '@shared/types';
 import { api } from '../api/client';
-import { useOfficeStore } from '../store/useOfficeStore';
+import { useOfficeStore, type StreamingBuffer } from '../store/useOfficeStore';
 import { AvatarBadge } from './AvatarBadge';
 import { DiscussionCollapseCard } from './DiscussionCollapseCard';
 import {
@@ -35,20 +35,58 @@ type TimelineItem =
   | { kind: 'message'; message: Message }
   | { kind: 'discussion'; discussion: Discussion; messages: Message[] };
 
+export function groupMessagesIntoTimeline(
+  filteredMessages: Message[],
+  isFiltering: boolean,
+  discussionsMap: Map<string, Discussion>,
+): TimelineItem[] {
+  const items: TimelineItem[] = [];
+  const discussionBuckets = new Map<string, Message[]>();
+
+  for (const msg of filteredMessages) {
+    if (!isFiltering && msg.discussion_id) {
+      const disc = discussionsMap.get(msg.discussion_id);
+      if (disc) {
+        let bucket = discussionBuckets.get(disc.id);
+        if (!bucket) {
+          bucket = [msg];
+          discussionBuckets.set(disc.id, bucket);
+          items.push({ kind: 'discussion', discussion: disc, messages: bucket });
+        } else {
+          bucket.push(msg);
+        }
+        continue;
+      }
+    }
+    items.push({ kind: 'message', message: msg });
+  }
+  return items;
+}
+
+const EMPTY_STREAM_BUFFERS: StreamingBuffer[] = [];
+
 const StandaloneStreams: React.FC<{
   activeRoomId: string;
   agentsMap: Map<string, AgentPublic>;
   discussionsMap: Map<string, Discussion>;
   onStreamAppear: () => void;
 }> = React.memo(({ activeRoomId, agentsMap, discussionsMap, onStreamAppear }) => {
-  const streamingBuffers = useOfficeStore((s) => s.streamingBuffers);
-  const standaloneStreams = useMemo(
-    () =>
-      Object.values(streamingBuffers).filter(
-        (sb) => sb.roomId === activeRoomId && (!sb.discussionId || !discussionsMap.has(sb.discussionId)),
-      ),
-    [streamingBuffers, activeRoomId, discussionsMap],
-  );
+  const roomStreams = useOfficeStore((s) => s.standaloneStreams[activeRoomId]);
+  const allBuffers = useOfficeStore((s) => s.streamingBuffers);
+  const standaloneStreams = useMemo(() => {
+    const out: StreamingBuffer[] = [];
+    if (roomStreams) {
+      for (const sb of roomStreams) {
+        out.push(sb);
+      }
+    }
+    for (const sb of Object.values(allBuffers)) {
+      if (sb.roomId === activeRoomId && sb.discussionId && !discussionsMap.has(sb.discussionId)) {
+        out.push(sb);
+      }
+    }
+    return out.length > 0 ? out : EMPTY_STREAM_BUFFERS;
+  }, [roomStreams, allBuffers, activeRoomId, discussionsMap]);
 
   useEffect(() => {
     if (standaloneStreams.length > 0) {
@@ -481,24 +519,10 @@ export const ChatView: React.FC = React.memo(() => {
     });
   }, [messages, isFiltering, searchQuery, senderFilter]);
 
-  const timelineItems = useMemo<TimelineItem[]>(() => {
-    const items: TimelineItem[] = [];
-    const seenDiscussions = new Set<string>();
-
-    for (const msg of filteredMessages) {
-      if (!isFiltering && msg.discussion_id && discussionsMap.has(msg.discussion_id)) {
-        if (!seenDiscussions.has(msg.discussion_id)) {
-          seenDiscussions.add(msg.discussion_id);
-          const disc = discussionsMap.get(msg.discussion_id)!;
-          const groupMsgs = filteredMessages.filter((m) => m.discussion_id === disc.id);
-          items.push({ kind: 'discussion', discussion: disc, messages: groupMsgs });
-        }
-      } else {
-        items.push({ kind: 'message', message: msg });
-      }
-    }
-    return items;
-  }, [filteredMessages, isFiltering, discussionsMap]);
+  const timelineItems = useMemo<TimelineItem[]>(
+    () => groupMessagesIntoTimeline(filteredMessages, isFiltering, discussionsMap),
+    [filteredMessages, isFiltering, discussionsMap],
+  );
 
   const activeAgents = agents.filter((a) => a.status === 'thinking' || a.status === 'working');
 

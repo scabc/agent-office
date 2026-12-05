@@ -86,8 +86,11 @@ export interface FlyingEffect {
   to: IsoPoint;
   elapsedMs: number;
   durationMs: number;
+  createdAtMs: number;
   agentId?: string;
 }
+
+const MAX_FLOATING_EFFECTS = 64;
 
 export interface MeetingAnimation {
   discussionId: string;
@@ -275,7 +278,26 @@ export class OfficeAnimEngine {
     }
   }
 
+  private suppressEffects = false;
+
   handleEvent(
+    ev: WSEvent,
+    layout: OfficeLayout,
+    ctx: { agents: AgentPublic[]; departments: Department[]; discussions: Discussion[]; suppressVisualEffects?: boolean },
+  ): void {
+    this.pruneExpiredEffects();
+    const prevSuppress = this.suppressEffects;
+    if (ctx.suppressVisualEffects) {
+      this.suppressEffects = true;
+    }
+    try {
+      this.handleEventInner(ev, layout, ctx);
+    } finally {
+      this.suppressEffects = prevSuppress;
+    }
+  }
+
+  private handleEventInner(
     ev: WSEvent,
     layout: OfficeLayout,
     ctx: { agents: AgentPublic[]; departments: Department[]; discussions: Discussion[] },
@@ -766,8 +788,10 @@ export class OfficeAnimEngine {
     rt.fadeAlpha = state === 'offline' ? 0 : 1;
   }
 
-  step(dtMs: number, layout: OfficeLayout): void {
+  step(dtMs: number, layout: OfficeLayout, idleElapsedDtMs?: number): void {
     const dt = Math.max(0, Math.min(dtMs, 100));
+    const idleDt = Math.max(0, Math.min(idleElapsedDtMs ?? dt, 60_000));
+    this.pruneExpiredEffects();
 
     // Advance floating effects
     for (let i = this.effects.length - 1; i >= 0; i--) {
@@ -845,7 +869,7 @@ export class OfficeAnimEngine {
 
       // Continuous idle -> sleeping after 60s
       if (rt.state === 'idle') {
-        rt.idleElapsedMs += dt;
+        rt.idleElapsedMs += idleDt;
         if (rt.idleElapsedMs >= IDLE_SLEEP_THRESHOLD_MS) {
           rt.state = 'sleeping';
           rt.stateElapsedMs = 0;
@@ -1253,11 +1277,27 @@ export class OfficeAnimEngine {
     return [online[0]];
   }
 
-  private spawnEffect(effect: Omit<FlyingEffect, 'id' | 'elapsedMs'>): void {
+  pruneExpiredEffects(nowMs = Date.now()): void {
+    for (let i = this.effects.length - 1; i >= 0; i--) {
+      const fx = this.effects[i];
+      if (fx.elapsedMs >= fx.durationMs || nowMs - fx.createdAtMs >= fx.durationMs) {
+        this.effects.splice(i, 1);
+      }
+    }
+  }
+
+  private spawnEffect(effect: Omit<FlyingEffect, 'id' | 'elapsedMs' | 'createdAtMs'>): void {
+    if (this.suppressEffects) return;
+    const nowMs = Date.now();
+    this.pruneExpiredEffects(nowMs);
+    if (this.effects.length >= MAX_FLOATING_EFFECTS) {
+      this.effects.shift();
+    }
     this.effects.push({
       ...effect,
       id: `fx-${++this.effectSeq}`,
       elapsedMs: 0,
+      createdAtMs: nowMs,
     });
   }
 }

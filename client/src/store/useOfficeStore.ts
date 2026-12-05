@@ -88,6 +88,8 @@ interface OfficeState {
   authStatus: AuthStatus;
   discoveredClis: DiscoveredCli[];
   streamingBuffers: Record<string, StreamingBuffer>;
+  discussionStreams: Record<string, StreamingBuffer[]>;
+  standaloneStreams: Record<string, StreamingBuffer[]>;
   agentLiveAction: Record<string, string>;
 
   // Reorganised 4-Zone UI state
@@ -139,7 +141,7 @@ interface OfficeState {
   appendMentionToComposer: (mentionText: string) => void;
   focusMessage: (messageId: string) => void;
   jumpToRoomMessage: (roomId: string, messageId?: string | null) => Promise<void>;
-  toggleDiscussionExpanded: (discussionId: string) => void;
+  toggleDiscussionExpanded: (discussionId: string, defaultExpanded?: boolean) => void;
   setSearchOpen: (open: boolean) => void;
   setShowMeetingPopover: (open: boolean) => void;
   setShowSettings: (open: boolean, section?: SettingsSection) => void;
@@ -147,9 +149,130 @@ interface OfficeState {
   setError: (err: string | null) => void;
 }
 
+const MAX_RETAINED_MESSAGES = 800;
+
 let wsInstance: WebSocket | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let roomFetchSeq = 0;
+let initialWsHandshakePending = true;
+
+interface PendingRoomHydration {
+  roomId: string;
+  seq: number;
+  events: Array<{ type: 'created' | 'updated'; message: Message }>;
+}
+let pendingRoomHydration: PendingRoomHydration | null = null;
+
+type StreamDeltaPayload = Extract<WSEvent, { type: 'message:delta' }>['payload'];
+const pendingDeltaMap = new Map<string, StreamDeltaPayload>();
+let deltaFlushHandle: number | ReturnType<typeof setTimeout> | null = null;
+let deltaFlushIsRaf = false;
+
+function rebuildStreamIndexes(buffers: Record<string, StreamingBuffer>): {
+  discussionStreams: Record<string, StreamingBuffer[]>;
+  standaloneStreams: Record<string, StreamingBuffer[]>;
+} {
+  const discussionStreams: Record<string, StreamingBuffer[]> = {};
+  const standaloneStreams: Record<string, StreamingBuffer[]> = {};
+  for (const sb of Object.values(buffers)) {
+    if (sb.discussionId) {
+      const arr = discussionStreams[sb.discussionId];
+      if (arr) arr.push(sb);
+      else discussionStreams[sb.discussionId] = [sb];
+    } else {
+      const arr = standaloneStreams[sb.roomId];
+      if (arr) arr.push(sb);
+      else standaloneStreams[sb.roomId] = [sb];
+    }
+  }
+  return { discussionStreams, standaloneStreams };
+}
+
+function mergeHydratedMessages(
+  baseMessages: Message[],
+  buffered: Array<{ type: 'created' | 'updated'; message: Message }>,
+): Message[] {
+  if (buffered.length === 0) return baseMessages;
+  const result = [...baseMessages];
+  const indexById = new Map<string, number>();
+  for (let i = 0; i < result.length; i++) {
+    indexById.set(result[i].id, i);
+  }
+  for (const item of buffered) {
+    const idx = indexById.get(item.message.id);
+    if (idx !== undefined) {
+      result[idx] = item.message;
+    } else if (item.type === 'created') {
+      indexById.set(item.message.id, result.length);
+      result.push(item.message);
+    }
+  }
+  return result.length > MAX_RETAINED_MESSAGES
+    ? result.slice(result.length - MAX_RETAINED_MESSAGES)
+    : result;
+}
+
+function clearDeltaSchedule(): void {
+  if (deltaFlushHandle === null) return;
+  if (deltaFlushIsRaf && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(deltaFlushHandle as number);
+  } else {
+    clearTimeout(deltaFlushHandle as ReturnType<typeof setTimeout>);
+  }
+  deltaFlushHandle = null;
+  deltaFlushIsRaf = false;
+}
+
+export function flushPendingStreamDeltas(): void {
+  clearDeltaSchedule();
+  if (pendingDeltaMap.size === 0) return;
+  const batch = Array.from(pendingDeltaMap.values());
+  pendingDeltaMap.clear();
+  useOfficeStore.setState((s) => {
+    const nextBuffers = { ...s.streamingBuffers };
+    for (const payload of batch) {
+      const prev = nextBuffers[payload.tempId];
+      nextBuffers[payload.tempId] = {
+        tempId: payload.tempId,
+        roomId: payload.roomId,
+        agentId: payload.agentId,
+        discussionId: payload.discussionId,
+        text: (prev?.text || '') + payload.delta,
+        traceSteps: prev?.traceSteps || [],
+      };
+    }
+    return {
+      streamingBuffers: nextBuffers,
+      ...rebuildStreamIndexes(nextBuffers),
+    };
+  });
+}
+
+function scheduleDeltaFlush(): void {
+  if (deltaFlushHandle !== null) return;
+  if (typeof requestAnimationFrame === 'function') {
+    deltaFlushIsRaf = true;
+    deltaFlushHandle = requestAnimationFrame(() => {
+      deltaFlushHandle = null;
+      deltaFlushIsRaf = false;
+      flushPendingStreamDeltas();
+    });
+  } else {
+    deltaFlushIsRaf = false;
+    deltaFlushHandle = setTimeout(() => {
+      deltaFlushHandle = null;
+      flushPendingStreamDeltas();
+    }, 16);
+  }
+}
+
+export function resetOfficeStoreTransientState(): void {
+  clearDeltaSchedule();
+  pendingDeltaMap.clear();
+  pendingRoomHydration = null;
+  roomFetchSeq = 0;
+  initialWsHandshakePending = true;
+}
 
 type WsEventListener = (ev: WSEvent) => void;
 const wsListeners = new Set<WsEventListener>();
@@ -185,6 +308,8 @@ export const useOfficeStore = create<OfficeState>((set, get) => ({
   authStatus: { passwordEnabled: false, authenticated: true },
   discoveredClis: [],
   streamingBuffers: {},
+  discussionStreams: {},
+  standaloneStreams: {},
   agentLiveAction: {},
 
   activeZone: 'collab',
@@ -239,11 +364,8 @@ export const useOfficeStore = create<OfficeState>((set, get) => ({
 
   loadWorkspace: async () => {
     try {
-      const [snapshot, cliResp, keysResp] = await Promise.all([
-        api.getBootstrap(),
-        api.discoverClis().catch(() => ({ clis: [] })),
-        api.listProviderKeys().catch(() => ({ providers: [] })),
-      ]);
+      initialWsHandshakePending = true;
+      const snapshot = await api.getBootstrap();
       get().applySnapshot(snapshot);
       let nextViewMode = get().viewMode;
       if (snapshot.settings?.rememberLastViewMode) {
@@ -257,8 +379,6 @@ export const useOfficeStore = create<OfficeState>((set, get) => ({
         }
       }
       set({
-        discoveredClis: cliResp.clis,
-        providerKeys: keysResp.providers,
         viewMode: nextViewMode,
         studioMode: snapshot.agents.length === 0 ? 'create' : 'edit',
         studioAgentId: snapshot.agents[0]?.id ?? null,
@@ -268,6 +388,20 @@ export const useOfficeStore = create<OfficeState>((set, get) => ({
         },
         loading: false,
       });
+
+      // Probe local CLIs and provider keys without blocking workspace paint
+      void api
+        .discoverClis()
+        .then((cliResp) => {
+          set({ discoveredClis: cliResp.clis });
+        })
+        .catch(() => {});
+      void api
+        .listProviderKeys()
+        .then((keysResp) => {
+          set({ providerKeys: keysResp.providers });
+        })
+        .catch(() => {});
     } catch (err) {
       set({ loading: false, error: (err as Error).message });
       return;
@@ -299,7 +433,15 @@ export const useOfficeStore = create<OfficeState>((set, get) => ({
       };
 
       ws.onclose = () => {
-        set({ connected: false, streamingBuffers: {}, agentLiveAction: {} });
+        clearDeltaSchedule();
+        pendingDeltaMap.clear();
+        set({
+          connected: false,
+          streamingBuffers: {},
+          discussionStreams: {},
+          standaloneStreams: {},
+          agentLiveAction: {},
+        });
         wsInstance = null;
         const auth = get().authStatus;
         if (auth.passwordEnabled && !auth.authenticated) return;
@@ -343,27 +485,72 @@ export const useOfficeStore = create<OfficeState>((set, get) => ({
   },
 
   applySnapshot: (snap) => {
-    set((state) => ({
-      rooms: snap.rooms,
-      departments: snap.departments,
-      agents: snap.agents,
-      discussions: snap.discussions,
-      messages: state.activeRoomId === 'room-main' ? snap.messages : state.messages,
-      tasks: snap.tasks || [],
-      memories: snap.memories || [],
-      hasMoreMessages:
-        state.activeRoomId === 'room-main'
-          ? Boolean(snap.hasMoreMessages)
-          : state.hasMoreMessages,
-      approvals: snap.approvals,
-      settings: snap.settings || state.settings,
-      streamingBuffers: {},
-      agentLiveAction: {},
-    }));
+    clearDeltaSchedule();
+    pendingDeltaMap.clear();
+    const currentRoomId = get().activeRoomId;
+    const validDiscIds = new Set((snap.discussions || []).map((d) => d.id));
+    const roomStillExists = snap.rooms.some((r) => r.id === currentRoomId);
+    const effectiveRoomId = roomStillExists ? currentRoomId : 'room-main';
+
+    set((state) => {
+      let prunedExpanded = state.expandedDiscussionIds;
+      for (const id of Object.keys(state.expandedDiscussionIds)) {
+        if (!validDiscIds.has(id)) {
+          prunedExpanded = {};
+          for (const [k, v] of Object.entries(state.expandedDiscussionIds)) {
+            if (validDiscIds.has(k)) prunedExpanded[k] = v;
+          }
+          break;
+        }
+      }
+      return {
+        rooms: snap.rooms,
+        activeRoomId: effectiveRoomId,
+        departments: snap.departments,
+        agents: snap.agents,
+        discussions: snap.discussions,
+        messages: effectiveRoomId === 'room-main' ? snap.messages : state.messages,
+        tasks: snap.tasks || [],
+        memories: snap.memories || [],
+        hasMoreMessages:
+          effectiveRoomId === 'room-main'
+            ? Boolean(snap.hasMoreMessages)
+            : state.hasMoreMessages,
+        approvals: snap.approvals,
+        settings: snap.settings || state.settings,
+        expandedDiscussionIds: prunedExpanded,
+        streamingBuffers: {},
+        discussionStreams: {},
+        standaloneStreams: {},
+        agentLiveAction: {},
+      };
+    });
+
+    if (effectiveRoomId !== 'room-main') {
+      const seq = ++roomFetchSeq;
+      const targetRoomId = effectiveRoomId;
+      pendingRoomHydration = { roomId: targetRoomId, seq, events: [] };
+      void api
+        .listMessagesPage({ room_id: targetRoomId, limit: 150 })
+        .then((page) => {
+          if (seq !== roomFetchSeq || get().activeRoomId !== targetRoomId) return;
+          const buffered =
+            pendingRoomHydration?.seq === seq ? pendingRoomHydration.events : [];
+          pendingRoomHydration = null;
+          set({
+            messages: mergeHydratedMessages(page.messages, buffered),
+            hasMoreMessages: page.hasMore,
+          });
+        })
+        .catch(() => {
+          if (pendingRoomHydration?.seq === seq) pendingRoomHydration = null;
+        });
+    }
   },
 
   switchRoom: async (roomId) => {
     const seq = ++roomFetchSeq;
+    pendingRoomHydration = { roomId, seq, events: [] };
     set({
       activeZone: 'collab',
       activeRoomId: roomId,
@@ -374,12 +561,16 @@ export const useOfficeStore = create<OfficeState>((set, get) => ({
     try {
       const page = await api.listMessagesPage({ room_id: roomId, limit: 150 });
       if (seq !== roomFetchSeq || get().activeRoomId !== roomId) return;
+      const buffered =
+        pendingRoomHydration?.seq === seq ? pendingRoomHydration.events : [];
+      pendingRoomHydration = null;
       set({
-        messages: page.messages,
+        messages: mergeHydratedMessages(page.messages, buffered),
         hasMoreMessages: page.hasMore,
       });
     } catch (err) {
       if (seq === roomFetchSeq && get().activeRoomId === roomId) {
+        pendingRoomHydration = null;
         set({ error: (err as Error).message });
       }
     }
@@ -430,12 +621,28 @@ export const useOfficeStore = create<OfficeState>((set, get) => ({
           rooms: s.rooms.map((r) => (r.id === ev.payload.id ? ev.payload : r)),
         }));
         break;
-      case 'room:deleted':
-        set((s) => ({
-          rooms: s.rooms.filter((r) => r.id !== ev.payload.id),
-          activeRoomId: s.activeRoomId === ev.payload.id ? 'room-main' : s.activeRoomId,
-        }));
+      case 'room:deleted': {
+        const deletedRoomId = ev.payload.id;
+        const wasActive = get().activeRoomId === deletedRoomId;
+        set((s) => {
+          const validDiscIds = new Set(
+            s.discussions.filter((d) => d.room_id !== deletedRoomId).map((d) => d.id),
+          );
+          const nextExpanded: Record<string, boolean> = {};
+          for (const [k, v] of Object.entries(s.expandedDiscussionIds)) {
+            if (validDiscIds.has(k)) nextExpanded[k] = v;
+          }
+          return {
+            rooms: s.rooms.filter((r) => r.id !== deletedRoomId),
+            discussions: s.discussions.filter((d) => d.room_id !== deletedRoomId),
+            expandedDiscussionIds: nextExpanded,
+          };
+        });
+        if (wasActive) {
+          void get().switchRoom('room-main');
+        }
         break;
+      }
       case 'settings:updated':
         set((s) => ({
           settings: ev.payload,
@@ -502,16 +709,27 @@ export const useOfficeStore = create<OfficeState>((set, get) => ({
         }));
         break;
       case 'message:created':
+        flushPendingStreamDeltas();
+        if (pendingRoomHydration && ev.payload.room_id === pendingRoomHydration.roomId) {
+          pendingRoomHydration.events.push({ type: 'created', message: ev.payload });
+        }
         set((s) => {
           if (ev.payload.room_id !== s.activeRoomId) return s;
-          return {
-            messages: s.messages.some((m) => m.id === ev.payload.id)
-              ? s.messages
-              : [...s.messages, ev.payload],
-          };
+          if (s.messages.some((m) => m.id === ev.payload.id)) return s;
+          const next = [...s.messages, ev.payload];
+          if (next.length > MAX_RETAINED_MESSAGES) {
+            return {
+              messages: next.slice(next.length - MAX_RETAINED_MESSAGES),
+              hasMoreMessages: true,
+            };
+          }
+          return { messages: next };
         });
         break;
       case 'message:updated':
+        if (pendingRoomHydration && ev.payload.room_id === pendingRoomHydration.roomId) {
+          pendingRoomHydration.events.push({ type: 'updated', message: ev.payload });
+        }
         set((s) => {
           if (!s.messages.some((m) => m.id === ev.payload.id)) return s;
           return {
@@ -519,25 +737,41 @@ export const useOfficeStore = create<OfficeState>((set, get) => ({
           };
         });
         break;
-      case 'message:delta':
-        set((s) => {
-          const prev = s.streamingBuffers[ev.payload.tempId];
-          return {
-            streamingBuffers: {
+      case 'message:delta': {
+        const payload = ev.payload;
+        const alreadyActive = Boolean(get().streamingBuffers[payload.tempId]);
+        if (!alreadyActive && pendingDeltaMap.size === 0) {
+          set((s) => {
+            const prev = s.streamingBuffers[payload.tempId];
+            const nextBuffers = {
               ...s.streamingBuffers,
-              [ev.payload.tempId]: {
-                tempId: ev.payload.tempId,
-                roomId: ev.payload.roomId,
-                agentId: ev.payload.agentId,
-                discussionId: ev.payload.discussionId,
-                text: (prev?.text || '') + ev.payload.delta,
+              [payload.tempId]: {
+                tempId: payload.tempId,
+                roomId: payload.roomId,
+                agentId: payload.agentId,
+                discussionId: payload.discussionId,
+                text: (prev?.text || '') + payload.delta,
                 traceSteps: prev?.traceSteps || [],
               },
-            },
-          };
-        });
+            };
+            return {
+              streamingBuffers: nextBuffers,
+              ...rebuildStreamIndexes(nextBuffers),
+            };
+          });
+          break;
+        }
+        const existingPending = pendingDeltaMap.get(payload.tempId);
+        if (existingPending) {
+          existingPending.delta += payload.delta;
+        } else {
+          pendingDeltaMap.set(payload.tempId, { ...payload });
+        }
+        scheduleDeltaFlush();
         break;
+      }
       case 'message:trace':
+        flushPendingStreamDeltas();
         set((s) => {
           const prev = s.streamingBuffers[ev.payload.tempId];
           const prevSteps = prev?.traceSteps || [];
@@ -552,23 +786,26 @@ export const useOfficeStore = create<OfficeState>((set, get) => ({
             actionLabel && actionLabel !== prevAction
               ? { ...s.agentLiveAction, [ev.payload.agentId]: actionLabel }
               : s.agentLiveAction;
-          return {
-            streamingBuffers: {
-              ...s.streamingBuffers,
-              [ev.payload.tempId]: {
-                tempId: ev.payload.tempId,
-                roomId: ev.payload.roomId,
-                agentId: ev.payload.agentId,
-                discussionId: ev.payload.discussionId,
-                text: prev?.text || '',
-                traceSteps: nextSteps,
-              },
+          const nextBuffers = {
+            ...s.streamingBuffers,
+            [ev.payload.tempId]: {
+              tempId: ev.payload.tempId,
+              roomId: ev.payload.roomId,
+              agentId: ev.payload.agentId,
+              discussionId: ev.payload.discussionId,
+              text: prev?.text || '',
+              traceSteps: nextSteps,
             },
+          };
+          return {
+            streamingBuffers: nextBuffers,
+            ...rebuildStreamIndexes(nextBuffers),
             agentLiveAction: nextLiveAction,
           };
         });
         break;
       case 'message:stream_done':
+        flushPendingStreamDeltas();
         set((s) => {
           const finished = s.streamingBuffers[ev.payload.tempId];
           if (!finished) return s;
@@ -582,7 +819,11 @@ export const useOfficeStore = create<OfficeState>((set, get) => ({
             nextLiveAction = { ...s.agentLiveAction };
             delete nextLiveAction[finished.agentId];
           }
-          return { streamingBuffers: copy, agentLiveAction: nextLiveAction };
+          return {
+            streamingBuffers: copy,
+            ...rebuildStreamIndexes(copy),
+            agentLiveAction: nextLiveAction,
+          };
         });
         break;
       case 'discussion:created':
@@ -776,13 +1017,21 @@ export const useOfficeStore = create<OfficeState>((set, get) => ({
     }
   },
 
-  toggleDiscussionExpanded: (discussionId) =>
-    set((s) => ({
-      expandedDiscussionIds: {
-        ...s.expandedDiscussionIds,
-        [discussionId]: !s.expandedDiscussionIds[discussionId],
-      },
-    })),
+  toggleDiscussionExpanded: (discussionId, defaultExpanded = false) =>
+    set((s) => {
+      const effective =
+        s.expandedDiscussionIds[discussionId] !== undefined
+          ? s.expandedDiscussionIds[discussionId]
+          : defaultExpanded;
+      const nextValue = !effective;
+      const copy = { ...s.expandedDiscussionIds };
+      if (nextValue === defaultExpanded) {
+        delete copy[discussionId];
+      } else {
+        copy[discussionId] = nextValue;
+      }
+      return { expandedDiscussionIds: copy };
+    }),
 
   setSearchOpen: (open) => set({ searchOpen: open }),
 

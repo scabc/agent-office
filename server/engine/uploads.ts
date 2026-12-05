@@ -153,7 +153,7 @@ export class UploadManager {
         : 'text/plain';
     }
 
-    const id = `att-${crypto.randomUUID().slice(0, 10)}`;
+    const id = `att-${crypto.randomUUID()}`;
     const textPreview = kind.isText
       ? buffer.toString('utf8').slice(0, 400)
       : undefined;
@@ -169,6 +169,10 @@ export class UploadManager {
     };
 
     if (!this.dir) {
+      if (this.memoryStore.size >= 64) {
+        const oldestKey = this.memoryStore.keys().next().value;
+        if (oldestKey) this.memoryStore.delete(oldestKey);
+      }
       this.memoryStore.set(id, { ref, buffer });
       return ref;
     }
@@ -200,8 +204,21 @@ export class UploadManager {
   }
 
   getAttachmentRef(id: string): AttachmentRef | null {
-    const found = this.readUploadFile(id);
-    return found ? found.ref : null;
+    if (!/^att-[a-zA-Z0-9_-]+$/.test(id)) return null;
+    if (!this.dir) {
+      const mem = this.memoryStore.get(id);
+      return mem ? mem.ref : null;
+    }
+    const metaPath = path.join(this.dir, `${id}.meta.json`);
+    if (!fs.existsSync(metaPath)) return null;
+    try {
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as StoredMeta;
+      const binPath = path.join(this.dir, meta.fileNameOnDisk);
+      if (!fs.existsSync(binPath)) return null;
+      return meta.ref;
+    } catch {
+      return null;
+    }
   }
 
   loadAttachmentPayloads(refs?: AttachmentRef[]): ResolvedAttachment[] {

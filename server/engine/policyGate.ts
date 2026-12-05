@@ -151,7 +151,7 @@ export class PolicyGate {
     discussionId?: string | null;
   }): { approval: ApprovalRequest; message: Message } {
     const check = this.requiresApproval(input.proposed, input.agent);
-    const approvalId = `appr-${crypto.randomUUID().slice(0, 8)}`;
+    const approvalId = `appr-${crypto.randomUUID()}`;
     const cardTitle = check.budgetExceeded ? `${check.title}（配额超限）` : check.title;
     const cardSummary = check.budgetExceeded
       ? `${input.proposed.summary}（已用 $${input.agent.quota_used.toFixed(2)} / 上限 $${input.agent.quota_limit.toFixed(2)}）`

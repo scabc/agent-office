@@ -6,7 +6,7 @@ import { probeCliModels } from '../adapters/cliModels.ts';
 import { discoverLocalClis } from '../adapters/discover.ts';
 import { getAdapter } from '../adapters/index.ts';
 import type { AgentInternal, OfficeRepo } from '../db/repo.ts';
-import { isSafeStoredKeyTargetUrl, PROVIDER_META } from '../db/secrets.ts';
+import { inferProviderId, isSafeStoredKeyTargetUrl, PROVIDER_META } from '../db/secrets.ts';
 import type { OfficeHub } from '../engine/hub.ts';
 import type { Orchestrator } from '../engine/orchestrator.ts';
 
@@ -106,11 +106,14 @@ export function createAgentsRouter(
     }
     const adapter = getAdapter(adapter_type);
     const hasExplicitKey = Boolean(config?.apiKey?.trim());
+    const inferredProv = inferProviderId(adapter_type, config?.baseUrl);
+    const hasAnyStoredProviderKey = Boolean(inferredProv && repo.secrets.getProviderKey(inferredProv));
     const resolvedKey =
-      config?.apiKey?.trim() || repo.secrets.resolveAgentKey('test-probe', adapter_type, config?.baseUrl);
+      config?.apiKey?.trim() ||
+      repo.secrets.resolveAgentKey('test-probe', adapter_type, config?.baseUrl);
     if (
       !hasExplicitKey &&
-      resolvedKey &&
+      (resolvedKey || hasAnyStoredProviderKey) &&
       config?.baseUrl?.trim() &&
       (adapter_type === 'anthropic' || adapter_type === 'gemini' || adapter_type === 'openai_compat')
     ) {
@@ -120,7 +123,7 @@ export function createAgentsRouter(
           : adapter_type === 'gemini'
             ? PROVIDER_META.gemini.defaultBaseUrl
             : PROVIDER_META.openai.defaultBaseUrl;
-      if (!isSafeStoredKeyTargetUrl(config.baseUrl, defaultRef, repo.getSettings().brainBaseUrl)) {
+      if (!isSafeStoredKeyTargetUrl(config.baseUrl, defaultRef, undefined, { allowLoopback: false })) {
         res.status(400).json({
           ok: false,
           message: '拒绝将已保存的密钥发送至非官方或非本机测试地址，请显式填写该端点的独立 Key',
@@ -231,6 +234,9 @@ export function createAgentsRouter(
       res.status(404).json({ error: 'Agent 不存在' });
       return;
     }
+    if (config !== undefined || adapter_type !== undefined) {
+      orchestrator.bumpSessionGeneration(undefined, updated.id);
+    }
     hub.broadcast({ type: 'agent:updated', payload: updated });
     if (quota_limit !== undefined) {
       hub.broadcast({
@@ -301,6 +307,7 @@ export function createAgentsRouter(
       return;
     }
     const roomId = typeof req.query.room_id === 'string' ? req.query.room_id.trim() : '';
+    orchestrator.bumpSessionGeneration(roomId || undefined, agent.id);
     const cleared = roomId
       ? repo.clearCliSession(roomId, agent.id)
         ? 1

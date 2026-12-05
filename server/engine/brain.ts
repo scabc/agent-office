@@ -13,7 +13,7 @@ import type {
 import { discoverLocalClisSync } from '../adapters/discover.ts';
 import { LocalCliAdapter } from '../adapters/localCli.ts';
 import type { AgentInternal, OfficeRepo } from '../db/repo.ts';
-import { ALL_PROVIDER_IDS, inferProviderId, PROVIDER_META } from '../db/secrets.ts';
+import { ALL_PROVIDER_IDS, inferProviderId, isSafeStoredKeyTargetUrl, normalizeUrlOrigin, PROVIDER_META } from '../db/secrets.ts';
 import type { EventLogger } from './logger.ts';
 
 export interface DetectedCliSummary {
@@ -129,23 +129,41 @@ export class BrainEngine {
     this.allowHostCliAutoDetect = options?.allowHostCliAutoDetect ?? process.env.VITEST !== 'true';
   }
 
-  private resolveProviderKey(provider: ProviderId): string | undefined {
-    let apiKey = this.repo.secrets.getProviderKey(provider)?.trim();
-    if (!apiKey) {
+  private resolveProviderKeyForTarget(provider: ProviderId, targetUrl?: string): string | undefined {
+    const fallbackUrl = PROVIDER_META[provider]?.defaultBaseUrl || 'https://api.openai.com/v1';
+    const envBaseUrl = provider === 'openai' ? process.env.OPENAI_BASE_URL?.trim() : undefined;
+    const isSafeEnvTarget =
+      provider === 'custom'
+        ? !targetUrl?.trim() || isLoopbackUrl(targetUrl.trim())
+        : !targetUrl?.trim() || isSafeStoredKeyTargetUrl(targetUrl, fallbackUrl, envBaseUrl);
+
+    let apiKey = this.repo.secrets.resolveProviderKeyForUrl(provider, targetUrl, {
+      allowLoopback: false,
+    });
+    if (!apiKey && isSafeEnvTarget) {
       if (provider === 'openai') apiKey = process.env.OPENAI_API_KEY?.trim();
       else if (provider === 'anthropic') apiKey = process.env.ANTHROPIC_API_KEY?.trim();
       else if (provider === 'gemini') apiKey = process.env.GEMINI_API_KEY?.trim();
     }
     if (!apiKey) {
+      const targetOrigin = normalizeUrlOrigin(targetUrl?.trim() || fallbackUrl);
       const agents = this.repo.listAgentsInternal();
       for (const ag of agents) {
-        if (ag.config.apiKey?.trim() && inferProviderId(ag.adapter_type, ag.config.baseUrl) === provider) {
+        if (!ag.config.apiKey?.trim() || inferProviderId(ag.adapter_type, ag.config.baseUrl) !== provider) {
+          continue;
+        }
+        const agOrigin = normalizeUrlOrigin(ag.config.baseUrl?.trim() || fallbackUrl);
+        if (targetOrigin && targetOrigin === agOrigin) {
           apiKey = ag.config.apiKey.trim();
           break;
         }
       }
     }
     return apiKey || undefined;
+  }
+
+  private resolveProviderKey(provider: ProviderId): string | undefined {
+    return this.resolveProviderKeyForTarget(provider, PROVIDER_META[provider]?.defaultBaseUrl);
   }
 
   private getDetectedRunnableClis(settings: OfficeSettings): DetectedCliSummary[] {
@@ -272,9 +290,13 @@ export class BrainEngine {
     const baseUrl = normalizeUrl(
       settings.brainBaseUrl?.trim() || envBase || PROVIDER_META[provider]?.defaultBaseUrl || 'https://api.openai.com/v1',
     );
-    const apiKey = this.resolveProviderKey(provider);
+    const apiKey = this.resolveProviderKeyForTarget(provider, baseUrl);
     const isKeylessLocalHttp = provider === 'custom' || isLoopbackUrl(baseUrl);
-    const liveConfigured = Boolean(apiKey || (provider === 'custom' && baseUrl));
+    const liveConfigured = Boolean(
+      apiKey ||
+        (provider === 'custom' && baseUrl) ||
+        (Boolean(settings.brainBaseUrl?.trim()) && isLoopbackUrl(baseUrl)),
+    );
     const model =
       settings.brainModel?.trim() || (liveConfigured ? DEFAULT_MODEL_BY_PROVIDER[provider] || 'gpt-4o-mini' : '');
 
@@ -318,7 +340,11 @@ export class BrainEngine {
     cliPreset: BrainCliPreset;
     model: string;
     timeoutMs?: number;
+    signal?: AbortSignal;
   }): Promise<{ text: string; model: string }> {
+    if (input.signal?.aborted) {
+      throw new Error('操作已取消');
+    }
     const settings = this.repo.getSettings();
     const runnable = this.getDetectedRunnableClis(settings);
     const chosen = input.cliPreset
@@ -333,6 +359,8 @@ export class BrainEngine {
     }
 
     const controller = new AbortController();
+    const onExternalAbort = () => controller.abort();
+    input.signal?.addEventListener('abort', onExternalAbort, { once: true });
     const timer = setTimeout(() => controller.abort(), input.timeoutMs ?? 25_000);
     try {
       const adapter = new LocalCliAdapter();
@@ -352,6 +380,7 @@ export class BrainEngine {
       };
     } finally {
       clearTimeout(timer);
+      input.signal?.removeEventListener('abort', onExternalAbort);
     }
   }
 
@@ -359,7 +388,11 @@ export class BrainEngine {
     system: string;
     user: string;
     timeoutMs?: number;
+    signal?: AbortSignal;
   }): Promise<{ text: string; model: string }> {
+    if (input.signal?.aborted) {
+      throw new Error('操作已取消');
+    }
     const settings = this.repo.getSettings();
     if (!settings.brainEnabled) {
       throw new Error('总控大脑已在设置中关闭');
@@ -373,6 +406,7 @@ export class BrainEngine {
         cliPreset: cfg.cliPreset,
         model: cfg.model,
         timeoutMs: input.timeoutMs,
+        signal: input.signal,
       });
     }
 
@@ -381,6 +415,8 @@ export class BrainEngine {
     }
 
     const controller = new AbortController();
+    const onExternalAbort = () => controller.abort();
+    input.signal?.addEventListener('abort', onExternalAbort, { once: true });
     const timer = setTimeout(() => controller.abort(), input.timeoutMs ?? 18000);
     try {
       if (cfg.provider === 'anthropic') {
@@ -502,6 +538,7 @@ export class BrainEngine {
       return { text: ccJson.choices?.[0]?.message?.content || '', model: cfg.model };
     } finally {
       clearTimeout(timer);
+      input.signal?.removeEventListener('abort', onExternalAbort);
     }
   }
 
@@ -626,6 +663,7 @@ export class BrainEngine {
     departments: Department[];
     memories: MemoryItem[];
     forcePlan?: boolean;
+    signal?: AbortSignal;
   }): Promise<BrainPlanResult> {
     if (input.onlineAgents.length === 0) {
       return { mode: 'heuristic', targetAgentIds: [], rationale: '当前无在线成员', tasks: [] };
@@ -670,7 +708,7 @@ export class BrainEngine {
           `\n【老板输入】\n${input.content}`,
         ].join('\n');
 
-        const raw = await this.callModelText({ system, user, timeoutMs: 14000 });
+        const raw = await this.callModelText({ system, user, timeoutMs: 14000, signal: input.signal });
         const parsed = parseJsonBlock<{
           rationale?: string;
           targetAgentIds?: string[];
@@ -738,6 +776,9 @@ export class BrainEngine {
           }
         }
       } catch (err) {
+        if (input.signal?.aborted) {
+          throw err;
+        }
         this.logger?.log('brain.fallback_heuristic', { error: (err as Error).message }, 'warn');
       }
     }
@@ -806,10 +847,14 @@ export class BrainEngine {
     };
   }
 
-  async summarizeDiscussion(messages: Message[], agents: AgentPublic[] | AgentInternal[]): Promise<string> {
+  async summarizeDiscussion(
+    messages: Message[],
+    agents: AgentPublic[] | AgentInternal[],
+    signal?: AbortSignal,
+  ): Promise<string> {
     const nameMap = new Map(agents.map((a) => [a.id, a.name]));
     const status = this.getStatus();
-    if (status.mode === 'live' && messages.length > 0) {
+    if (status.mode === 'live' && messages.length > 0 && !signal?.aborted) {
       try {
         const transcript = messages
           .slice(-12)
@@ -819,6 +864,7 @@ export class BrainEngine {
           system: '用一句 40 字以内的简洁中文总结这场同事协作讨论的核心结论或推进状态，不要加引号或前缀。',
           user: transcript,
           timeoutMs: 10000,
+          signal,
         });
         const clean = res.text.replace(/\s+/g, ' ').trim().slice(0, 88);
         if (clean) return clean;
@@ -836,10 +882,11 @@ export class BrainEngine {
     topic: string,
     messages: Message[],
     agents: AgentInternal[],
+    signal?: AbortSignal,
   ): Promise<BrainMeetingConclusion> {
     const nameMap = new Map(agents.map((a) => [a.id, a.name]));
     const status = this.getStatus();
-    if (status.mode === 'live' && messages.length > 0) {
+    if (status.mode === 'live' && messages.length > 0 && !signal?.aborted) {
       try {
         const transcript = messages
           .slice(-24)
@@ -852,6 +899,7 @@ export class BrainEngine {
           ].join('\n'),
           user: `会议主题：${topic}\n\n会议发言：\n${transcript}`,
           timeoutMs: 14000,
+          signal,
         });
         const parsed = parseJsonBlock<{
           summary?: string;

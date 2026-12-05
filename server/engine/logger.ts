@@ -38,10 +38,17 @@ function dateStamp(d = new Date()): string {
   return d.toISOString().slice(0, 10);
 }
 
+const MAX_HYDRATE_TAIL_BYTES = 512 * 1024;
+const MAX_PENDING_WRITE_QUEUE = 2000;
+
 export class EventLogger {
   private readonly logsDir: string | null;
   private ring: LogEntry[] = [];
   private lastPruneDate = '';
+  private writeQueue: Array<{ file: string; line: string }> = [];
+  private writeActive = false;
+  private droppedWrites = 0;
+  private drainWaiters: Array<() => void> = [];
 
   constructor(dataDir: string) {
     if (dataDir === ':memory:') {
@@ -59,7 +66,25 @@ export class EventLogger {
     const todayPath = path.join(this.logsDir, `server-${dateStamp()}.log`);
     if (!fs.existsSync(todayPath)) return;
     try {
-      const lines = fs.readFileSync(todayPath, 'utf8').trim().split('\n').filter(Boolean);
+      const stat = fs.statSync(todayPath);
+      if (stat.size <= 0) return;
+      const readLen = Math.min(stat.size, MAX_HYDRATE_TAIL_BYTES);
+      const startOffset = stat.size - readLen;
+      const buf = Buffer.allocUnsafe(readLen);
+      const fd = fs.openSync(todayPath, 'r');
+      let actualRead = 0;
+      try {
+        actualRead = fs.readSync(fd, buf, 0, readLen, startOffset);
+      } finally {
+        fs.closeSync(fd);
+      }
+      if (actualRead <= 0) return;
+      let raw = buf.subarray(0, actualRead).toString('utf8');
+      if (startOffset > 0) {
+        const firstNewline = raw.indexOf('\n');
+        raw = firstNewline >= 0 ? raw.slice(firstNewline + 1) : '';
+      }
+      const lines = raw.trim().split('\n').filter(Boolean);
       const parsed: LogEntry[] = [];
       for (const line of lines.slice(-400)) {
         try {
@@ -113,12 +138,56 @@ export class EventLogger {
     if (this.logsDir) {
       this.pruneOldLogs();
       const logFile = path.join(this.logsDir, `server-${dateStamp()}.log`);
-      try {
-        fs.appendFileSync(logFile, `${JSON.stringify(entry)}\n`, 'utf8');
-      } catch {
-        // ignore write failure
+      if (this.writeQueue.length >= MAX_PENDING_WRITE_QUEUE) {
+        this.writeQueue.shift();
+        this.droppedWrites += 1;
+      }
+      this.writeQueue.push({ file: logFile, line: `${JSON.stringify(entry)}\n` });
+      this.scheduleDrain();
+    }
+  }
+
+  private scheduleDrain(): void {
+    if (this.writeActive || this.writeQueue.length === 0) return;
+    this.writeActive = true;
+    void this.drainWriteQueue();
+  }
+
+  private async drainWriteQueue(): Promise<void> {
+    try {
+      while (this.writeQueue.length > 0) {
+        const first = this.writeQueue.shift()!;
+        let payload = first.line;
+        while (this.writeQueue.length > 0 && this.writeQueue[0].file === first.file) {
+          payload += this.writeQueue.shift()!.line;
+        }
+        try {
+          await fs.promises.appendFile(first.file, payload, 'utf8');
+        } catch {
+          // ignore write failure
+        }
+      }
+    } finally {
+      this.writeActive = false;
+      if (this.writeQueue.length > 0) {
+        this.scheduleDrain();
+      } else if (this.drainWaiters.length > 0) {
+        const waiters = this.drainWaiters.splice(0);
+        for (const w of waiters) w();
       }
     }
+  }
+
+  getDroppedWriteCount(): number {
+    return this.droppedWrites;
+  }
+
+  async flush(): Promise<void> {
+    if (!this.writeActive && this.writeQueue.length === 0) return;
+    await new Promise<void>((resolve) => {
+      this.drainWaiters.push(resolve);
+      this.scheduleDrain();
+    });
   }
 
   getRecentLogs(limit = 200): LogEntry[] {

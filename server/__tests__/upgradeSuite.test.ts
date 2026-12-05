@@ -90,8 +90,9 @@ describe('Agent Office 100x Upgrade Suite (P0 + P1)', () => {
     app1.repo.setAgentStatus(ag.id, 'working');
     await app1.close();
 
-    // Verify raw DB had working before reboot
+    // Simulate ungraceful crash leaving stale 'working' state directly in SQLite
     const rawDb = new DatabaseSync(path.join(tmpDir, 'office.db'));
+    rawDb.prepare("UPDATE agents SET status = 'working' WHERE id = ?").run(ag.id);
     const beforeRow = rawDb.prepare('SELECT status FROM agents WHERE id = ?').get(ag.id) as {
       status: string;
     };

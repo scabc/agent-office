@@ -3,7 +3,62 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { CliAuthStatus, DiscoveredCli } from '../../shared/types.ts';
-import { CLI_DRIVERS, type CliDriverSpec } from './cliDrivers.ts';
+import { CLI_DRIVERS, getCliDriverSpec, type CliDriverSpec } from './cliDrivers.ts';
+
+let shellPathReadyWaiter: (() => Promise<void>) | null = null;
+
+export function registerShellPathReadyWaiter(waiter: (() => Promise<void>) | null): void {
+  shellPathReadyWaiter = waiter;
+}
+
+export async function awaitShellPathReady(): Promise<void> {
+  if (!shellPathReadyWaiter) return;
+  try {
+    await shellPathReadyWaiter();
+  } catch {
+    // ignore shell path waiter failure
+  }
+}
+
+const MAX_PROBE_CACHE_ENTRIES = 64;
+
+function setBoundedCacheEntry<T extends { ts: number }>(
+  cache: Map<string, T>,
+  key: string,
+  value: T,
+  ttlMs: number,
+  maxEntries = MAX_PROBE_CACHE_ENTRIES,
+): void {
+  const now = value.ts;
+  if (cache.has(key)) {
+    cache.delete(key);
+  }
+  cache.set(key, value);
+  if (cache.size > maxEntries) {
+    for (const [k, v] of cache) {
+      if (now - v.ts >= ttlMs) {
+        cache.delete(k);
+      }
+    }
+    while (cache.size > maxEntries) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+    }
+  }
+}
+
+export function findDriverExecutable(preset: string, overridePath?: string): string | null {
+  const overrideHit = checkOverrideExecutable(overridePath);
+  if (overrideHit) return overrideHit;
+  const driver = getCliDriverSpec(preset);
+  if (!driver) return null;
+  for (const cmd of driver.commands) {
+    const hit = findCliExecutable(cmd);
+    if (hit) return hit;
+  }
+  return null;
+}
 
 function isExecutableFile(filePath: string): boolean {
   try {
@@ -198,6 +253,7 @@ const authCache = new Map<
   string,
   { authStatus: CliAuthStatus; authDetail: string; ts: number }
 >();
+const authInFlight = new Map<string, Promise<{ authStatus: CliAuthStatus; authDetail: string }>>();
 const AUTH_CACHE_TTL_MS = 30_000;
 
 function runAuthCmd(
@@ -243,60 +299,74 @@ async function probeCliAuthStatus(
     }
   }
 
-  const setEnvKeys = getSetEnvKeys(driver.authEnvKeys);
-  const home = os.homedir();
-  let res: { authStatus: CliAuthStatus; authDetail: string };
-
-  if (driver.id === 'claude') {
-    const r = await runAuthCmd(binaryPath, ['auth', 'status']);
-    res = parseClaudeAuthStatus(`${r.stdout}\n${r.stderr}`, setEnvKeys.includes('ANTHROPIC_API_KEY'));
-  } else if (driver.id === 'codex') {
-    const r = await runAuthCmd(binaryPath, ['login', 'status']);
-    res = parseCodexAuthStatus(`${r.stdout}\n${r.stderr}`, setEnvKeys.includes('OPENAI_API_KEY'));
-  } else if (driver.id === 'gemini') {
-    const hasOAuthFile =
-      fs.existsSync(path.join(home, '.gemini', 'oauth_creds.json')) ||
-      fs.existsSync(path.join(home, '.gemini', 'google_accounts.json'));
-    if (setEnvKeys.length > 0) {
-      res = { authStatus: 'authenticated', authDetail: `已配置 ${setEnvKeys[0]}` };
-    } else if (hasOAuthFile) {
-      res = { authStatus: 'authenticated', authDetail: '已登录 · Google OAuth' };
-    } else {
-      res = { authStatus: 'unauthenticated', authDetail: '未登录，请运行 gemini 完成登录' };
-    }
-  } else if (driver.id === 'agy') {
-    const hasAgyData = fs.existsSync(path.join(home, '.gemini', 'antigravity'));
-    res = hasAgyData
-      ? { authStatus: 'authenticated', authDetail: '复用本机 Antigravity 登录态' }
-      : { authStatus: 'unknown', authDetail: '需确认 Antigravity 客户端登录态' };
-  } else if (driver.id === 'opencode') {
-    const r = await runAuthCmd(binaryPath, ['auth', 'list']);
-    res = parseOpencodeAuthList(`${r.stdout}\n${r.stderr}`, setEnvKeys);
-  } else if (driver.id === 'kiro') {
-    const r = await runAuthCmd(binaryPath, ['whoami']);
-    res = parseKiroWhoami(`${r.stdout}\n${r.stderr}`, r.ok, setEnvKeys.includes('KIRO_API_KEY'));
-  } else if (driver.id === 'openclaw') {
-    if (setEnvKeys.includes('OPENAI_API_KEY')) {
-      res = { authStatus: 'authenticated', authDetail: '已配置 OPENAI_API_KEY' };
-    } else if (setEnvKeys.length > 0) {
-      res = {
-        authStatus: 'partial',
-        authDetail: `已配置 ${setEnvKeys[0]}，默认 openai/gpt-5.5 未鉴权`,
-      };
-    } else {
-      res = { authStatus: 'unauthenticated', authDetail: '未检测到鉴权，请配置服务商 Key' };
-    }
-  } else if (setEnvKeys.length > 0) {
-    res = { authStatus: 'authenticated', authDetail: `已配置 ${setEnvKeys[0]}` };
-  } else {
-    res = { authStatus: 'unknown', authDetail: '需在终端完成登录或配置 API Key' };
+  const inFlightKey = `${cacheKey}:${forceRefresh ? '1' : '0'}`;
+  const existingInFlight = authInFlight.get(inFlightKey);
+  if (existingInFlight) {
+    return existingInFlight;
   }
 
-  authCache.set(cacheKey, { ...res, ts: Date.now() });
-  return res;
+  const task = (async (): Promise<{ authStatus: CliAuthStatus; authDetail: string }> => {
+    const setEnvKeys = getSetEnvKeys(driver.authEnvKeys);
+    const home = os.homedir();
+    let res: { authStatus: CliAuthStatus; authDetail: string };
+
+    if (driver.id === 'claude') {
+      const r = await runAuthCmd(binaryPath, ['auth', 'status']);
+      res = parseClaudeAuthStatus(`${r.stdout}\n${r.stderr}`, setEnvKeys.includes('ANTHROPIC_API_KEY'));
+    } else if (driver.id === 'codex') {
+      const r = await runAuthCmd(binaryPath, ['login', 'status']);
+      res = parseCodexAuthStatus(`${r.stdout}\n${r.stderr}`, setEnvKeys.includes('OPENAI_API_KEY'));
+    } else if (driver.id === 'gemini') {
+      const hasOAuthFile =
+        fs.existsSync(path.join(home, '.gemini', 'oauth_creds.json')) ||
+        fs.existsSync(path.join(home, '.gemini', 'google_accounts.json'));
+      if (setEnvKeys.length > 0) {
+        res = { authStatus: 'authenticated', authDetail: `已配置 ${setEnvKeys[0]}` };
+      } else if (hasOAuthFile) {
+        res = { authStatus: 'authenticated', authDetail: '已登录 · Google OAuth' };
+      } else {
+        res = { authStatus: 'unauthenticated', authDetail: '未登录，请运行 gemini 完成登录' };
+      }
+    } else if (driver.id === 'agy') {
+      const hasAgyData = fs.existsSync(path.join(home, '.gemini', 'antigravity'));
+      res = hasAgyData
+        ? { authStatus: 'authenticated', authDetail: '复用本机 Antigravity 登录态' }
+        : { authStatus: 'unknown', authDetail: '需确认 Antigravity 客户端登录态' };
+    } else if (driver.id === 'opencode') {
+      const r = await runAuthCmd(binaryPath, ['auth', 'list']);
+      res = parseOpencodeAuthList(`${r.stdout}\n${r.stderr}`, setEnvKeys);
+    } else if (driver.id === 'kiro') {
+      const r = await runAuthCmd(binaryPath, ['whoami']);
+      res = parseKiroWhoami(`${r.stdout}\n${r.stderr}`, r.ok, setEnvKeys.includes('KIRO_API_KEY'));
+    } else if (driver.id === 'openclaw') {
+      if (setEnvKeys.includes('OPENAI_API_KEY')) {
+        res = { authStatus: 'authenticated', authDetail: '已配置 OPENAI_API_KEY' };
+      } else if (setEnvKeys.length > 0) {
+        res = {
+          authStatus: 'partial',
+          authDetail: `已配置 ${setEnvKeys[0]}，默认 openai/gpt-5.5 未鉴权`,
+        };
+      } else {
+        res = { authStatus: 'unauthenticated', authDetail: '未检测到鉴权，请配置服务商 Key' };
+      }
+    } else if (setEnvKeys.length > 0) {
+      res = { authStatus: 'authenticated', authDetail: `已配置 ${setEnvKeys[0]}` };
+    } else {
+      res = { authStatus: 'unknown', authDetail: '需在终端完成登录或配置 API Key' };
+    }
+
+    setBoundedCacheEntry(authCache, cacheKey, { ...res, ts: Date.now() }, AUTH_CACHE_TTL_MS);
+    return res;
+  })().finally(() => {
+    authInFlight.delete(inFlightKey);
+  });
+
+  authInFlight.set(inFlightKey, task);
+  return task;
 }
 
 const versionCache = new Map<string, { version: string | null; ts: number }>();
+const versionInFlight = new Map<string, Promise<string | null>>();
 const VERSION_CACHE_TTL_MS = 30_000;
 
 function stripAnsi(str: string): string {
@@ -311,7 +381,14 @@ export async function probeCliVersion(
   if (!options?.forceRefresh && cached && Date.now() - cached.ts < VERSION_CACHE_TTL_MS) {
     return cached.version;
   }
-  const version = await new Promise<string | null>((resolve) => {
+
+  const inFlightKey = `${binaryPath}:${options?.forceRefresh ? '1' : '0'}`;
+  const existing = versionInFlight.get(inFlightKey);
+  if (existing) {
+    return existing;
+  }
+
+  const probe = new Promise<string | null>((resolve) => {
     execFile(
       binaryPath,
       ['--version'],
@@ -338,9 +415,17 @@ export async function probeCliVersion(
         resolve(cleanLine ? cleanLine.slice(0, 80) : null);
       },
     );
-  });
-  versionCache.set(binaryPath, { version, ts: Date.now() });
-  return version;
+  })
+    .then((version) => {
+      setBoundedCacheEntry(versionCache, binaryPath, { version, ts: Date.now() }, VERSION_CACHE_TTL_MS);
+      return version;
+    })
+    .finally(() => {
+      versionInFlight.delete(inFlightKey);
+    });
+
+  versionInFlight.set(inFlightKey, probe);
+  return probe;
 }
 
 export function discoverLocalClisSync(
@@ -392,55 +477,75 @@ export function discoverLocalClisSync(
   });
 }
 
+const discoverInFlight = new Map<string, Promise<DiscoveredCli[]>>();
+
 export async function discoverLocalClis(
   overrides: Record<string, string> = {},
   opts?: { forceRefresh?: boolean; probeVersions?: boolean },
 ): Promise<DiscoveredCli[]> {
-  const list = discoverLocalClisSync(overrides);
-  const driverMap = new Map(CLI_DRIVERS.map((d) => [d.id, d]));
-  const probeTasks: Promise<void>[] = [];
+  await awaitShellPathReady();
+  const key = JSON.stringify({
+    overrides,
+    forceRefresh: Boolean(opts?.forceRefresh),
+    probeVersions: opts?.probeVersions !== false,
+  });
+  const pending = discoverInFlight.get(key);
+  if (pending) {
+    return pending;
+  }
 
-  const ollama = list.find((c) => c.id === 'ollama');
-  if (ollama?.installed) {
-    probeTasks.push(
-      probeOllamaStatus().then(({ reachable, models: ollamaModels }) => {
-        ollama.models = ollamaModels;
-        if (reachable) {
-          ollama.authStatus = 'authenticated';
-          ollama.authDetail = `本地服务运行中 · ${ollamaModels.length} 个模型`;
-          if (ollamaModels.length > 0) {
-            ollama.suggestedModels = ollamaModels;
-            ollama.description = `检测到本地运行中的模型：${ollamaModels.join(', ')}`;
+  const job = (async () => {
+    const list = discoverLocalClisSync(overrides);
+    const driverMap = new Map(CLI_DRIVERS.map((d) => [d.id, d]));
+    const probeTasks: Promise<void>[] = [];
+
+    const ollama = list.find((c) => c.id === 'ollama');
+    if (ollama?.installed) {
+      probeTasks.push(
+        probeOllamaStatus().then(({ reachable, models: ollamaModels }) => {
+          ollama.models = ollamaModels;
+          if (reachable) {
+            ollama.authStatus = 'authenticated';
+            ollama.authDetail = `本地服务运行中 · ${ollamaModels.length} 个模型`;
+            if (ollamaModels.length > 0) {
+              ollama.suggestedModels = ollamaModels;
+              ollama.description = `检测到本地运行中的模型：${ollamaModels.join(', ')}`;
+            }
+          } else {
+            ollama.authStatus = 'offline';
+            ollama.authDetail = '本地服务未启动，请执行 ollama serve';
           }
-        } else {
-          ollama.authStatus = 'offline';
-          ollama.authDetail = '本地服务未启动，请执行 ollama serve';
-        }
-      }),
-    );
-  }
-
-  for (const item of list) {
-    if (!item.installed || !item.binaryPath) continue;
-    const bin = item.binaryPath;
-    if (opts?.probeVersions !== false) {
-      probeTasks.push(
-        probeCliVersion(bin, { forceRefresh: opts?.forceRefresh }).then((ver) => {
-          item.version = ver;
         }),
       );
     }
-    const driver = driverMap.get(item.id as CliDriverSpec['id']);
-    if (driver && driver.id !== 'ollama') {
-      probeTasks.push(
-        probeCliAuthStatus(driver, bin, Boolean(opts?.forceRefresh)).then((auth) => {
-          item.authStatus = auth.authStatus;
-          item.authDetail = auth.authDetail;
-        }),
-      );
-    }
-  }
 
-  await Promise.all(probeTasks);
-  return list;
+    for (const item of list) {
+      if (!item.installed || !item.binaryPath) continue;
+      const bin = item.binaryPath;
+      if (opts?.probeVersions !== false) {
+        probeTasks.push(
+          probeCliVersion(bin, { forceRefresh: opts?.forceRefresh }).then((ver) => {
+            item.version = ver;
+          }),
+        );
+      }
+      const driver = driverMap.get(item.id as CliDriverSpec['id']);
+      if (driver && driver.id !== 'ollama') {
+        probeTasks.push(
+          probeCliAuthStatus(driver, bin, Boolean(opts?.forceRefresh)).then((auth) => {
+            item.authStatus = auth.authStatus;
+            item.authDetail = auth.authDetail;
+          }),
+        );
+      }
+    }
+
+    await Promise.all(probeTasks);
+    return list;
+  })().finally(() => {
+    discoverInFlight.delete(key);
+  });
+
+  discoverInFlight.set(key, job);
+  return job;
 }

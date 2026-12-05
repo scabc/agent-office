@@ -50,11 +50,16 @@ export function createAuthRouter(
     res.json({ ok: true, passwordEnabled: true, authenticated: true });
   });
 
-  router.post('/auth/logout', (_req, res) => {
-    repo.secrets.bumpSessionEpoch();
+  router.post('/auth/logout', (req, res) => {
+    const hasValidSession = auth.isPasswordEnabled() && auth.isRequestAuthenticated(req);
     auth.clearSessionCookie(res);
-    hub.revokeUnauthorizedClients(auth);
-    logger.log('auth.logout', {});
+    if (hasValidSession) {
+      repo.secrets.bumpSessionEpoch();
+      hub.revokeUnauthorizedClients(auth);
+      logger.log('auth.logout', { revokedSessions: true });
+    } else {
+      logger.log('auth.logout', { revokedSessions: false });
+    }
     res.json({ ok: true });
   });
 
