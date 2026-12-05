@@ -3,6 +3,10 @@ import { useShallow } from 'zustand/react/shallow';
 import type {
   AdapterType,
   AgentConfig,
+  AgentTestResult,
+  CliInputMode,
+  CliPermissionMode,
+  CliPresetId,
   DiscoveredCli,
   MemoryCategory,
   MemoryScope,
@@ -12,6 +16,8 @@ import { useOfficeStore } from '../store/useOfficeStore';
 import { AvatarBadge } from './AvatarBadge';
 import {
   CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   CpuIcon,
   GlobeIcon,
   GridIcon,
@@ -19,9 +25,11 @@ import {
   MemoryIcon,
   PinIcon,
   PinOffIcon,
+  PlayIcon,
   PlugIcon,
   PlusIcon,
   PowerIcon,
+  RefreshIcon,
   RetryIcon,
   SettingsIcon,
   SparkleIcon,
@@ -60,6 +68,73 @@ const CAT_LABEL: Record<MemoryCategory, string> = {
   fact: '事实',
   preference: '偏好',
 };
+
+const PERM_OPTIONS: { id: CliPermissionMode; label: string; desc: string }[] = [
+  { id: 'chat_only', label: '只读群聊', desc: '仅限纯文本问答，禁用文件/Shell 工具' },
+  { id: 'read_repo', label: '只读代码仓', desc: '可读取分析工作目录，禁止修改文件' },
+  { id: 'workspace_write', label: '可写代码仓', desc: '允许修改工作区代码（高危动作仍受审批拦截）' },
+];
+
+function parseClientCommandLine(raw: string): {
+  command: string;
+  args: string[];
+  inputMode: CliInputMode;
+} {
+  const tokens: string[] = [];
+  let cur = '';
+  let quote: '"' | "'" | null = null;
+  let escaping = false;
+  for (const ch of raw.trim()) {
+    if (escaping) {
+      cur += ch;
+      escaping = false;
+      continue;
+    }
+    if (ch === '\\' && quote !== "'") {
+      escaping = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      else cur += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (cur) {
+        tokens.push(cur);
+        cur = '';
+      }
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur) tokens.push(cur);
+  const [command = '', ...args] = tokens;
+  const inputMode: CliInputMode = args.some((a) => a.includes('{{prompt_file}}'))
+    ? 'temp_file'
+    : args.some((a) => a.includes('{{prompt}}'))
+      ? 'arg_template'
+      : 'stdin';
+  return { command, args, inputMode };
+}
+
+function parseEnvLines(raw: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq <= 0) continue;
+    const key = trimmed.slice(0, eq).trim();
+    const val = trimmed.slice(eq + 1).trim();
+    if (key) env[key] = val;
+  }
+  return env;
+}
 
 export const AssetsZoneView: React.FC = () => {
   const {
@@ -107,11 +182,26 @@ export const AssetsZoneView: React.FC = () => {
     studioMode === 'edit' ? agents.find((a) => a.id === studioAgentId) ?? agents[0] : undefined;
 
   const [kind, setKind] = useState<StudioKind>('local_cli');
-  const [cliPreset, setCliPreset] = useState<
-    'claude' | 'codex' | 'gemini' | 'opencode' | 'qwen' | 'aider' | 'ollama' | 'custom'
-  >('claude');
+  const [cliPreset, setCliPreset] = useState<CliPresetId>('claude');
   const [cliCommand, setCliCommand] = useState('claude');
   const [cliArgsText, setCliArgsText] = useState('');
+  const [cliExtraArgsText, setCliExtraArgsText] = useState('');
+  const [cliInputMode, setCliInputMode] = useState<CliInputMode>('stdin');
+  const [cliPermissionMode, setCliPermissionMode] = useState<CliPermissionMode>('chat_only');
+  const [workingDir, setWorkingDir] = useState('');
+  const [cliTimeoutSec, setCliTimeoutSec] = useState('90');
+  const [cliEnvText, setCliEnvText] = useState('');
+  const [cliEnvDirty, setCliEnvDirty] = useState(false);
+  const [rawPasteCmd, setRawPasteCmd] = useState('');
+  const [showAllClis, setShowAllClis] = useState(false);
+  const [showAdvancedCli, setShowAdvancedCli] = useState(false);
+  const [refreshingClis, setRefreshingClis] = useState(false);
+
+  const [batchImportOpen, setBatchImportOpen] = useState(false);
+  const [selectedImportIds, setSelectedImportIds] = useState<string[]>([]);
+  const [batchWorkingDir, setBatchWorkingDir] = useState('');
+  const [batchPermMode, setBatchPermMode] = useState<CliPermissionMode>('chat_only');
+
   const [apiPresetId, setApiPresetId] = useState('openai');
   const [baseUrl, setBaseUrl] = useState('https://api.openai.com/v1');
   const [model, setModel] = useState('gpt-4o-mini');
@@ -127,8 +217,8 @@ export const AssetsZoneView: React.FC = () => {
   const [quotaLimit, setQuotaLimit] = useState(String(settings.defaultQuotaLimit || 10));
   const [rolePrompt, setRolePrompt] = useState('');
 
-  const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [testing, setTesting] = useState<'fast' | 'live' | null>(null);
+  const [testResult, setTestResult] = useState<AgentTestResult | null>(null);
   const [saving, setSaving] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [studioNotice, setStudioNotice] = useState<string | null>(null);
@@ -144,18 +234,37 @@ export const AssetsZoneView: React.FC = () => {
   const [extractNotice, setExtractNotice] = useState<string | null>(null);
 
   const deptMap = useMemo(() => new Map(departments.map((d) => [d.id, d])), [departments]);
-  const runnableClis = discoveredClis.filter((c) => c.id !== 'ollama');
+  const installedClis = useMemo(() => discoveredClis.filter((c) => c.installed), [discoveredClis]);
+  const uninstalledClis = useMemo(() => discoveredClis.filter((c) => !c.installed), [discoveredClis]);
   const ollamaInfo = discoveredClis.find((c) => c.id === 'ollama');
+  const activeCliInfo = discoveredClis.find((c) => c.id === cliPreset);
+  const importedCliPresetSet = useMemo(
+    () =>
+      new Set(
+        agents
+          .filter((a) => a.adapter_type === 'local_cli' && a.config_summary.cliPreset)
+          .map((a) => a.config_summary.cliPreset!),
+      ),
+    [agents],
+  );
 
   useEffect(() => {
     setTestResult(null);
     setStudioNotice(null);
     if (studioMode === 'create' || !editingAgent) {
-      const firstCli = runnableClis.find((c) => c.installed);
+      const firstCli = installedClis[0];
       setKind(firstCli ? 'local_cli' : 'mock');
-      setCliPreset((firstCli?.id as typeof cliPreset) || 'claude');
+      setCliPreset(firstCli?.id || 'claude');
       setCliCommand(firstCli?.binaryPath || firstCli?.command || 'claude');
       setCliArgsText('');
+      setCliExtraArgsText('');
+      setCliInputMode('stdin');
+      setCliPermissionMode('chat_only');
+      setWorkingDir('');
+      setCliTimeoutSec('90');
+      setCliEnvText('');
+      setCliEnvDirty(false);
+      setRawPasteCmd('');
       setApiPresetId('openai');
       setBaseUrl('https://api.openai.com/v1');
       setModel('gpt-4o-mini');
@@ -179,8 +288,17 @@ export const AssetsZoneView: React.FC = () => {
 
     if (editingAgent.adapter_type === 'local_cli') {
       setKind('local_cli');
-      setCliPreset((editingAgent.config_summary.cliPreset as typeof cliPreset) || 'claude');
+      setCliPreset(editingAgent.config_summary.cliPreset || 'claude');
       setCliCommand(editingAgent.config_summary.cliCommand || 'claude');
+      setCliArgsText((editingAgent.config_summary.cliArgs || []).join(' '));
+      setCliExtraArgsText((editingAgent.config_summary.cliExtraArgs || []).join(' '));
+      setCliInputMode(editingAgent.config_summary.cliInputMode || 'stdin');
+      setCliPermissionMode(editingAgent.config_summary.cliPermissionMode || 'chat_only');
+      setWorkingDir(editingAgent.config_summary.workingDir || '');
+      setCliTimeoutSec(String(editingAgent.config_summary.cliTimeoutSec || 90));
+      setCliEnvText('');
+      setCliEnvDirty(false);
+      setRawPasteCmd('');
       setModel(editingAgent.config_summary.model || '');
     } else if (editingAgent.adapter_type === 'mock') {
       setKind('mock');
@@ -213,10 +331,20 @@ export const AssetsZoneView: React.FC = () => {
 
   const currentConfig = (): AgentConfig => {
     if (kind === 'local_cli') {
+      const parsedTimeout = Number(cliTimeoutSec);
       return {
         cliPreset,
         cliCommand: cliCommand.trim(),
         cliArgs: cliPreset === 'custom' && cliArgsText.trim() ? cliArgsText.trim().split(/\s+/) : undefined,
+        cliExtraArgs: cliExtraArgsText.trim() ? cliExtraArgsText.trim().split(/\s+/) : undefined,
+        cliInputMode: cliPreset === 'custom' ? cliInputMode : undefined,
+        cliPermissionMode,
+        workingDir: workingDir.trim() || undefined,
+        cliTimeoutSec:
+          Number.isFinite(parsedTimeout) && parsedTimeout >= 15
+            ? Math.min(600, Math.round(parsedTimeout))
+            : undefined,
+        ...(cliEnvDirty ? { cliEnv: parseEnvLines(cliEnvText) } : {}),
         model: model.trim() || undefined,
       };
     }
@@ -242,8 +370,40 @@ export const AssetsZoneView: React.FC = () => {
     setCliPreset(cli.id);
     setCliCommand(cli.binaryPath || cli.command);
     setTestResult(null);
+    if (cli.id === 'ollama' && cli.models?.length && !model) {
+      setModel(cli.models[0]);
+    }
     if (studioMode === 'create' && !name) {
       setName(`${cli.name} 专员`);
+    }
+  };
+
+  const selectCustomCli = () => {
+    setCliPreset('custom');
+    if (!cliCommand || installedClis.some((c) => c.binaryPath === cliCommand || c.command === cliCommand)) {
+      setCliCommand('');
+    }
+    setTestResult(null);
+  };
+
+  const handleParseRawCommand = () => {
+    const parsed = parseClientCommandLine(rawPasteCmd);
+    if (!parsed.command) return;
+    setCliPreset('custom');
+    setCliCommand(parsed.command);
+    setCliArgsText(parsed.args.join(' '));
+    setCliInputMode(parsed.inputMode);
+    setTestResult(null);
+  };
+
+  const handleRescanClis = async () => {
+    setRefreshingClis(true);
+    try {
+      await refreshClis(true);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setRefreshingClis(false);
     }
   };
 
@@ -258,19 +418,20 @@ export const AssetsZoneView: React.FC = () => {
     setTestResult(null);
   };
 
-  const handleTestConnection = async () => {
-    setTesting(true);
+  const handleTestConnection = async (liveProbe = false) => {
+    setTesting(liveProbe ? 'live' : 'fast');
     setTestResult(null);
     try {
       const res = await api.testAgentConnection({
         adapter_type: currentAdapterType(),
         config: currentConfig(),
+        liveProbe,
       });
       setTestResult(res);
     } catch (err) {
       setTestResult({ ok: false, message: (err as Error).message });
     } finally {
-      setTesting(false);
+      setTesting(null);
     }
   };
 
@@ -295,7 +456,7 @@ export const AssetsZoneView: React.FC = () => {
         const finalName =
           name.trim() ||
           (kind === 'local_cli'
-            ? `${cliPreset.toUpperCase()} 助手`
+            ? `${cliPreset === 'custom' ? cliCommand.split('/').pop() || 'Custom CLI' : cliPreset.toUpperCase()} 助手`
             : kind === 'api'
               ? `${API_PRESETS.find((p) => p.id === apiPresetId)?.label || 'API'} 助手`
               : '新协作 Agent');
@@ -317,12 +478,33 @@ export const AssetsZoneView: React.FC = () => {
     }
   };
 
+  const openBatchImportPanel = () => {
+    const nextOpen = !batchImportOpen;
+    setBatchImportOpen(nextOpen);
+    if (nextOpen) {
+      const defaults = installedClis
+        .filter((c) => !importedCliPresetSet.has(c.id) && c.id !== 'ollama')
+        .map((c) => c.id);
+      setSelectedImportIds(defaults.length > 0 ? defaults : installedClis.map((c) => c.id));
+    }
+  };
+
   const handleSeedLocalCliTeam = async () => {
+    if (selectedImportIds.length === 0) return;
     setSeeding(true);
     try {
-      await api.seedLocalCliTeam();
+      const res = await api.seedLocalCliTeam({
+        presetIds: selectedImportIds,
+        workingDir: batchWorkingDir.trim() || undefined,
+        permissionMode: batchPermMode,
+      });
       await refreshClis().catch(() => {});
-      setStudioNotice('已批量导入本机可用 CLI 团队');
+      setBatchImportOpen(false);
+      setStudioNotice(
+        res.agents.length > 0
+          ? `已批量导入 ${res.agents.length} 位本地 CLI 同事`
+          : '所选 CLI 均已存在于团队中',
+      );
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -408,26 +590,97 @@ export const AssetsZoneView: React.FC = () => {
                 <span>新建 Agent</span>
               </button>
 
-              {runnableClis.some((c) => c.installed) && (
+              {installedClis.length > 0 && (
                 <div className="ao-kpi-tile p-2.5 space-y-2">
-                  <div className="text-[11px] font-semibold text-emerald-800">
-                    本机已探测 {runnableClis.filter((c) => c.installed).length} 个 CLI
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-[11px] font-semibold text-emerald-800">
+                      本机已探测 {installedClis.length} 个 CLI
+                    </div>
+                    <button
+                      type="button"
+                      disabled={refreshingClis}
+                      onClick={() => void handleRescanClis()}
+                      title="重新扫描本机 CLI"
+                      className="text-[10.5px] text-gray-500 hover:text-gray-900 inline-flex items-center gap-0.5 cursor-pointer"
+                    >
+                      <RefreshIcon size={11} />
+                      <span>刷新</span>
+                    </button>
                   </div>
-                  <div className="text-[10.5px] text-gray-500">
-                    {runnableClis
-                      .filter((c) => c.installed)
-                      .map((c) => c.command)
-                      .join(' · ')}
+                  <div className="text-[10.5px] text-gray-500 leading-snug">
+                    {installedClis.map((c) => c.command).join(' · ')}
                   </div>
                   <button
                     type="button"
-                    disabled={seeding}
-                    onClick={() => void handleSeedLocalCliTeam()}
+                    onClick={openBatchImportPanel}
                     className="ao-btn ao-btn-ghost w-full !h-7 text-[11px]"
                   >
-                    {seeding ? <SpinnerIcon size={12} /> : <TerminalIcon size={12} />}
-                    <span>一键导入本地 CLI</span>
+                    <TerminalIcon size={12} />
+                    <span>{batchImportOpen ? '收起批量导入面板' : '勾选批量导入本地 CLI'}</span>
                   </button>
+
+                  {batchImportOpen && (
+                    <div className="pt-2 border-t border-gray-200/70 space-y-2">
+                      <div className="max-h-36 overflow-y-auto space-y-1 pr-0.5">
+                        {installedClis.map((cli) => {
+                          const checked = selectedImportIds.includes(cli.id);
+                          const alreadyAdded = importedCliPresetSet.has(cli.id);
+                          return (
+                            <label
+                              key={cli.id}
+                              className="flex items-center justify-between gap-1.5 text-[11px] text-gray-700 cursor-pointer py-0.5"
+                            >
+                              <span className="inline-flex items-center gap-1.5 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) => {
+                                    setSelectedImportIds((prev) =>
+                                      e.target.checked
+                                        ? [...prev, cli.id]
+                                        : prev.filter((id) => id !== cli.id),
+                                    );
+                                  }}
+                                  className="w-3.5 h-3.5 accent-gray-900 shrink-0"
+                                />
+                                <span className="truncate font-medium">{cli.command}</span>
+                              </span>
+                              <span className="text-[9.5px] text-gray-400 shrink-0">
+                                {alreadyAdded ? '已接入' : cli.version?.split(' ')[0] || '可用'}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                      <input
+                        type="text"
+                        value={batchWorkingDir}
+                        onChange={(e) => setBatchWorkingDir(e.target.value)}
+                        placeholder="统一项目目录（可选）"
+                        className="w-full px-2 py-1 text-[10.5px] font-mono bg-white border border-[var(--ao-border-edge)] rounded-lg"
+                      />
+                      <select
+                        value={batchPermMode}
+                        onChange={(e) => setBatchPermMode(e.target.value as CliPermissionMode)}
+                        className="w-full px-2 py-1 text-[10.5px] bg-white border border-[var(--ao-border-edge)] rounded-lg"
+                      >
+                        {PERM_OPTIONS.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            权限：{p.label}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={seeding || selectedImportIds.length === 0}
+                        onClick={() => void handleSeedLocalCliTeam()}
+                        className="ao-btn ao-btn-primary w-full !h-7 text-[11px]"
+                      >
+                        {seeding ? <SpinnerIcon size={12} /> : <CheckIcon size={12} />}
+                        <span>确认导入已选 ({selectedImportIds.length})</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -600,59 +853,332 @@ export const AssetsZoneView: React.FC = () => {
               </div>
 
               {kind === 'local_cli' && (
-                <div className="space-y-3 pt-2">
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                    {runnableClis.map((cli) => (
+                <div className="space-y-3.5 pt-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-gray-500">
+                      已安装 <strong className="text-gray-800">{installedClis.length}</strong> / 共支持{' '}
+                      {discoveredClis.length} 款内置 CLI（支持自定义命令行）
+                    </span>
+                    <button
+                      type="button"
+                      disabled={refreshingClis}
+                      onClick={() => void handleRescanClis()}
+                      className="ao-btn ao-btn-ghost !h-7 px-2.5 text-[11px]"
+                    >
+                      {refreshingClis ? <SpinnerIcon size={12} /> : <RefreshIcon size={12} />}
+                      <span>重新扫描</span>
+                    </button>
+                  </div>
+
+                  {/* Installed CLIs + Custom CLI Card */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {installedClis.map((cli) => (
                       <button
                         key={cli.id}
                         type="button"
                         onClick={() => selectCli(cli)}
-                        className={`p-2.5 rounded-[10px] border text-left cursor-pointer ${
+                        className={`p-2.5 rounded-[10px] border text-left cursor-pointer transition-all ${
                           cliPreset === cli.id
-                            ? 'border-gray-900 bg-gray-50'
-                            : 'border-[var(--ao-border-edge)] bg-white'
+                            ? 'border-gray-900 bg-gray-50 shadow-2xs'
+                            : 'border-[var(--ao-border-edge)] bg-white hover:bg-gray-50/70'
                         }`}
                       >
-                        <div className="flex items-center justify-between text-xs font-semibold text-gray-900">
-                          <span>{cli.name}</span>
-                          {cli.installed ? (
-                            <span className="text-[10px] text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded-full">
-                              已探测
-                            </span>
-                          ) : (
-                            <span className="text-[10px] text-gray-400">未安装</span>
-                          )}
+                        <div className="flex items-center justify-between gap-1.5 text-xs font-semibold text-gray-900">
+                          <span className="truncate">{cli.name}</span>
+                          <span className="text-[10px] text-emerald-700 bg-emerald-50 border border-emerald-200/70 px-1.5 py-0.5 rounded-full shrink-0">
+                            已探测
+                          </span>
                         </div>
-                        <div className="text-[10.5px] text-gray-500 font-mono truncate mt-0.5">
-                          {cli.binaryPath || cli.command}
+                        <div className="flex items-center justify-between gap-1 mt-1">
+                          <span className="text-[10px] text-gray-500 font-mono truncate">
+                            {cli.binaryPath || cli.command}
+                          </span>
+                          {cli.version && (
+                            <span className="text-[9.5px] text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded font-mono shrink-0 max-w-[92px] truncate">
+                              {cli.version}
+                            </span>
+                          )}
                         </div>
                       </button>
                     ))}
+
+                    <button
+                      type="button"
+                      data-cli-preset="custom"
+                      onClick={selectCustomCli}
+                      className={`p-2.5 rounded-[10px] border text-left cursor-pointer transition-all ${
+                        cliPreset === 'custom'
+                          ? 'border-gray-900 bg-gray-50 shadow-2xs'
+                          : 'border-dashed border-gray-300 bg-white/80 hover:bg-white'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5 text-xs font-semibold text-gray-900">
+                        <span>自定义 CLI 命令</span>
+                        <span className="text-[10px] text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded-full">
+                          万能接入
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-gray-500 mt-1 truncate">
+                        粘贴任意命令行，支持 stdin / {'{{prompt}}'} / {'{{prompt_file}}'}
+                      </div>
+                    </button>
                   </div>
+
+                  {/* Collapsible uninstalled built-in presets */}
+                  {uninstalledClis.length > 0 && (
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => setShowAllClis((v) => !v)}
+                        className="inline-flex items-center gap-1 text-[11px] text-gray-500 hover:text-gray-800 cursor-pointer"
+                      >
+                        {showAllClis ? <ChevronDownIcon size={13} /> : <ChevronRightIcon size={13} />}
+                        <span>
+                          {showAllClis ? '收起' : '展开'}其余 {uninstalledClis.length} 个未安装内置 CLI 预设
+                        </span>
+                      </button>
+                      {showAllClis && (
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mt-2">
+                          {uninstalledClis.map((cli) => (
+                            <button
+                              key={cli.id}
+                              type="button"
+                              onClick={() => selectCli(cli)}
+                              className={`p-2 rounded-[10px] border text-left cursor-pointer opacity-80 hover:opacity-100 ${
+                                cliPreset === cli.id
+                                  ? 'border-gray-900 bg-gray-50'
+                                  : 'border-[var(--ao-border-edge)] bg-white'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between text-[11px] font-medium text-gray-800">
+                                <span className="truncate">{cli.name}</span>
+                                <span className="text-[9.5px] text-gray-400 shrink-0">未安装</span>
+                              </div>
+                              <div className="text-[10px] text-gray-400 font-mono truncate mt-0.5">
+                                {cli.command}
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Active CLI Description / Hint */}
+                  {activeCliInfo && (
+                    <div className="text-[11px] text-gray-600 bg-black/[0.025] border border-[var(--ao-border-subtle)] rounded-xl px-3 py-2">
+                      {activeCliInfo.description}
+                    </div>
+                  )}
+
+                  {/* Custom CLI Parser + Input Mode */}
+                  {cliPreset === 'custom' && (
+                    <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/40 p-3 space-y-2.5">
+                      <div className="text-[11px] font-semibold text-indigo-950">
+                        粘贴完整命令行自动解析（支持带引号参数、{'{{prompt}}'} 或 {'{{prompt_file}}'}）
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={rawPasteCmd}
+                          onChange={(e) => setRawPasteCmd(e.target.value)}
+                          placeholder='示例：my-cli --model fast -p "{{prompt}}"'
+                          className="flex-1 px-2.5 py-1.5 text-xs font-mono border border-indigo-200 bg-white rounded-lg"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleParseRawCommand}
+                          className="ao-btn ao-btn-ghost !h-8 px-3 text-xs shrink-0"
+                        >
+                          解析填入
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block text-[10.5px] font-medium text-gray-600 mb-1">
+                            Prompt 传参方式
+                          </label>
+                          <select
+                            value={cliInputMode}
+                            onChange={(e) => setCliInputMode(e.target.value as CliInputMode)}
+                            className="w-full px-2.5 py-1.5 text-xs border border-[var(--ao-border-edge)] bg-white rounded-lg"
+                          >
+                            <option value="stdin">标准输入 (stdin 管道，推荐防截断)</option>
+                            <option value="arg_template">命令行参数模板 ({'{{prompt}}'})</option>
+                            <option value="temp_file">临时文件注入 ({'{{prompt_file}}'})</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10.5px] font-medium text-gray-600 mb-1">
+                            参数列表（空格分隔）
+                          </label>
+                          <input
+                            type="text"
+                            value={cliArgsText}
+                            onChange={(e) => setCliArgsText(e.target.value)}
+                            placeholder="如 run --quiet {{prompt}}"
+                            className="w-full px-2.5 py-1.5 text-xs font-mono border border-[var(--ao-border-edge)] bg-white rounded-lg"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Permission Mode Selector */}
+                  {(activeCliInfo?.supportsPermissions || cliPreset === 'custom') && (
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px] font-medium text-gray-600">
+                        安全与权限档位
+                      </label>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        {PERM_OPTIONS.map((opt) => {
+                          const selected = cliPermissionMode === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              data-perm-mode={opt.id}
+                              onClick={() => setCliPermissionMode(opt.id)}
+                              className={`p-2 rounded-[10px] border text-left cursor-pointer transition-all ${
+                                selected
+                                  ? 'border-gray-900 bg-gray-900/5'
+                                  : 'border-[var(--ao-border-edge)] bg-white hover:bg-gray-50'
+                              }`}
+                            >
+                              <div className="text-xs font-semibold text-gray-900">{opt.label}</div>
+                              <div className="text-[10px] text-gray-500 mt-0.5 leading-snug">{opt.desc}</div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Command, Workspace Dir & Model */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-[11px] font-medium text-gray-600 mb-1">
-                        可执行命令 / 路径
+                        可执行命令 / 绝对路径
                       </label>
                       <input
                         type="text"
                         value={cliCommand}
                         onChange={(e) => setCliCommand(e.target.value)}
+                        placeholder="如 /opt/homebrew/bin/claude"
                         className="w-full px-3 py-2 text-xs font-mono border border-[var(--ao-border-edge)] bg-white rounded-xl"
                       />
                     </div>
                     <div>
                       <label className="block text-[11px] font-medium text-gray-600 mb-1">
-                        指定模型（可选）
+                        绑定项目工作目录（可选）
                       </label>
                       <input
                         type="text"
-                        value={model}
-                        onChange={(e) => setModel(e.target.value)}
-                        placeholder="留空则使用 CLI 默认模型"
+                        value={workingDir}
+                        onChange={(e) => setWorkingDir(e.target.value)}
+                        placeholder="/Users/chenlong/project（留空用默认目录）"
                         className="w-full px-3 py-2 text-xs font-mono border border-[var(--ao-border-edge)] bg-white rounded-xl"
                       />
                     </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-gray-600 mb-1">
+                      指定模型（可选，支持快捷选择）
+                    </label>
+                    <input
+                      type="text"
+                      value={model}
+                      onChange={(e) => setModel(e.target.value)}
+                      placeholder="留空则使用该 CLI 默认模型"
+                      className="w-full px-3 py-2 text-xs font-mono border border-[var(--ao-border-edge)] bg-white rounded-xl"
+                    />
+                    {(activeCliInfo?.models?.length || activeCliInfo?.suggestedModels?.length) ? (
+                      <div className="flex flex-wrap gap-1.5 mt-1.5">
+                        {(activeCliInfo.models?.length
+                          ? activeCliInfo.models
+                          : activeCliInfo.suggestedModels || []
+                        ).map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => setModel(m)}
+                            className={`text-[10.5px] px-2 py-0.5 rounded-md border font-mono cursor-pointer ${
+                              model === m
+                                ? 'bg-gray-900 text-white border-gray-900'
+                                : 'bg-white text-gray-600 border-[var(--ao-border-edge)] hover:bg-gray-50'
+                            }`}
+                          >
+                            {m}
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+
+                  {/* Collapsible Advanced CLI Options */}
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowAdvancedCli((v) => !v)}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-gray-500 hover:text-gray-900 cursor-pointer"
+                    >
+                      {showAdvancedCli ? <ChevronDownIcon size={13} /> : <ChevronRightIcon size={13} />}
+                      <span>高级 CLI 选项（超时、附加参数、代理/环境变量）</span>
+                    </button>
+                    {showAdvancedCli && (
+                      <div className="mt-2 p-3 rounded-xl bg-black/[0.02] border border-[var(--ao-border-subtle)] space-y-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-[11px] font-medium text-gray-600 mb-1">
+                              超时上限（秒，15–600）
+                            </label>
+                            <input
+                              type="number"
+                              min="15"
+                              max="600"
+                              value={cliTimeoutSec}
+                              onChange={(e) => setCliTimeoutSec(e.target.value)}
+                              className="w-full px-3 py-1.5 text-xs font-mono border border-[var(--ao-border-edge)] bg-white rounded-lg"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-gray-600 mb-1">
+                              附加参数（追加到末尾，可选）
+                            </label>
+                            <input
+                              type="text"
+                              value={cliExtraArgsText}
+                              onChange={(e) => setCliExtraArgsText(e.target.value)}
+                              placeholder="如 --effort high"
+                              className="w-full px-3 py-1.5 text-xs font-mono border border-[var(--ao-border-edge)] bg-white rounded-lg"
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <div className="flex items-center justify-between gap-2 mb-1">
+                            <label className="text-[11px] font-medium text-gray-600">
+                              专属环境变量 / 代理覆盖（每行 KEY=VALUE）
+                            </label>
+                            {studioMode === 'edit' && editingAgent?.config_summary.cliEnvKeys?.length ? (
+                              <span className="text-[10px] text-indigo-700 font-mono">
+                                已存键：{editingAgent.config_summary.cliEnvKeys.join(', ')}（不改请留空）
+                              </span>
+                            ) : null}
+                          </div>
+                          <textarea
+                            rows={2}
+                            value={cliEnvText}
+                            onChange={(e) => {
+                              setCliEnvText(e.target.value);
+                              setCliEnvDirty(true);
+                            }}
+                            placeholder="HTTPS_PROXY=http://127.0.0.1:7890"
+                            className="w-full px-3 py-1.5 text-xs font-mono border border-[var(--ao-border-edge)] bg-white rounded-lg"
+                          />
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -756,25 +1282,64 @@ export const AssetsZoneView: React.FC = () => {
                 </div>
               )}
 
-              <div className="flex items-center justify-between pt-2">
-                <button
-                  type="button"
-                  disabled={testing}
-                  onClick={() => void handleTestConnection()}
-                  className="ao-btn ao-btn-ghost"
-                >
-                  {testing && <SpinnerIcon size={13} />}
-                  <span>测试连通性</span>
-                </button>
-                {testResult && (
-                  <span
-                    className={`inline-flex items-center gap-1 text-xs ${
-                      testResult.ok ? 'text-emerald-700' : 'text-rose-600'
+              <div className="space-y-2 pt-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={testing !== null}
+                      onClick={() => void handleTestConnection(false)}
+                      className="ao-btn ao-btn-ghost"
+                    >
+                      {testing === 'fast' && <SpinnerIcon size={13} />}
+                      <span>快速检测</span>
+                    </button>
+                    {kind === 'local_cli' && (
+                      <button
+                        type="button"
+                        disabled={testing !== null}
+                        onClick={() => void handleTestConnection(true)}
+                        className="ao-btn ao-btn-ghost text-indigo-700 border-indigo-200 hover:bg-indigo-50"
+                      >
+                        {testing === 'live' ? <SpinnerIcon size={13} /> : <PlayIcon size={12} />}
+                        <span>真实对话试跑</span>
+                      </button>
+                    )}
+                  </div>
+                  {testResult && (
+                    <div
+                      className={`inline-flex items-center gap-1.5 text-xs ${
+                        testResult.ok ? 'text-emerald-700' : 'text-rose-600'
+                      }`}
+                    >
+                      {testResult.ok ? <CheckIcon size={13} active /> : <WarningIcon size={13} />}
+                      <span>{testResult.message}</span>
+                      {typeof testResult.latencyMs === 'number' && (
+                        <span className="text-[10.5px] font-mono px-1.5 py-0.5 rounded bg-black/[0.04] text-gray-600">
+                          {testResult.latencyMs}ms
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {testResult && (testResult.sampleOutput || testResult.hint) && (
+                  <div
+                    className={`rounded-xl px-3 py-2 text-[11px] space-y-1 border ${
+                      testResult.ok
+                        ? 'bg-emerald-50/60 border-emerald-200/70 text-emerald-900'
+                        : 'bg-amber-50/70 border-amber-200/80 text-amber-900'
                     }`}
                   >
-                    {testResult.ok ? <CheckIcon size={13} active /> : <WarningIcon size={13} />}
-                    <span>{testResult.message}</span>
-                  </span>
+                    {testResult.sampleOutput && (
+                      <div className="font-mono break-all">
+                        试跑回复：{testResult.sampleOutput}
+                      </div>
+                    )}
+                    {testResult.hint && (
+                      <div className="text-amber-800">排查建议：{testResult.hint}</div>
+                    )}
+                  </div>
                 )}
               </div>
             </div>

@@ -32,6 +32,27 @@ export type AdapterType =
   | 'mcp'
   | 'webhook';
 
+export type CliPresetId =
+  | 'claude'
+  | 'codex'
+  | 'gemini'
+  | 'agy'
+  | 'opencode'
+  | 'kiro'
+  | 'openclaw'
+  | 'qwen'
+  | 'aider'
+  | 'ollama'
+  | 'cursor'
+  | 'goose'
+  | 'amp'
+  | 'copilot'
+  | 'llm'
+  | 'custom';
+
+export type CliPermissionMode = 'chat_only' | 'read_repo' | 'workspace_write';
+export type CliInputMode = 'stdin' | 'arg_template' | 'temp_file';
+
 export interface AgentConfig {
   // API adapters
   baseUrl?: string;
@@ -40,9 +61,14 @@ export interface AgentConfig {
   apiMode?: 'auto' | 'responses' | 'chat_completions';
   reasoningEffort?: 'low' | 'medium' | 'high';
   // Local CLI adapter
-  cliPreset?: 'claude' | 'codex' | 'gemini' | 'opencode' | 'qwen' | 'aider' | 'ollama' | 'custom';
+  cliPreset?: CliPresetId;
   cliCommand?: string;
   cliArgs?: string[];
+  cliExtraArgs?: string[];
+  cliInputMode?: CliInputMode;
+  cliPermissionMode?: CliPermissionMode;
+  cliTimeoutSec?: number;
+  cliEnv?: Record<string, string>;
   workingDir?: string;
   // MCP / Webhook adapters
   mcpEndpoint?: string;
@@ -62,8 +88,15 @@ export interface AgentPublic {
     model?: string;
     apiMode?: 'auto' | 'responses' | 'chat_completions';
     reasoningEffort?: 'low' | 'medium' | 'high';
-    cliPreset?: string;
+    cliPreset?: CliPresetId;
     cliCommand?: string;
+    cliArgs?: string[];
+    cliExtraArgs?: string[];
+    cliInputMode?: CliInputMode;
+    cliPermissionMode?: CliPermissionMode;
+    cliTimeoutSec?: number;
+    workingDir?: string;
+    cliEnvKeys?: string[];
     hasApiKey: boolean;
     apiKeyPreview?: string;
     mcpEndpoint?: string;
@@ -210,20 +243,37 @@ export interface ApprovalRequest {
 }
 
 export interface DiscoveredCli {
-  id: 'claude' | 'codex' | 'gemini' | 'opencode' | 'qwen' | 'aider' | 'ollama' | 'custom';
+  id: CliPresetId;
   name: string;
   command: string;
   binaryPath: string | null;
   installed: boolean;
+  version?: string | null;
+  category: 'coding_agent' | 'local_model' | 'general_cli' | 'custom';
   recommendedArgs: string[];
+  suggestedModels?: string[];
+  supportsPermissions?: boolean;
+  supportsStreamJson?: boolean;
+  supportsWorkingDir?: boolean;
+  loginHint?: string;
   description: string;
   models?: string[];
+}
+
+export interface AgentTestResult {
+  ok: boolean;
+  message: string;
+  version?: string | null;
+  binaryPath?: string | null;
+  latencyMs?: number;
+  sampleOutput?: string;
+  hint?: string;
 }
 
 export type ProviderId = 'openai' | 'deepseek' | 'openrouter' | 'anthropic' | 'gemini' | 'custom';
 
 export type BrainSource = 'auto' | 'provider' | 'local_cli';
-export type BrainCliPreset = '' | 'claude' | 'codex' | 'gemini' | 'opencode' | 'qwen' | 'aider';
+export type BrainCliPreset = '' | Exclude<CliPresetId, 'ollama' | 'custom'>;
 export type UiTheme = 'classic' | 'crystal';
 
 export interface OfficeSettings {

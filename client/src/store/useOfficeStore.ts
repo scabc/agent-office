@@ -113,7 +113,7 @@ interface OfficeState {
   loadWorkspace: () => Promise<void>;
   switchRoom: (roomId: string) => Promise<void>;
   loadOlderMessages: () => Promise<void>;
-  refreshClis: () => Promise<void>;
+  refreshClis: (forceRefresh?: boolean) => Promise<void>;
   refreshProviderKeys: () => Promise<void>;
   logout: () => Promise<void>;
   applySnapshot: (snap: OfficeSnapshot) => void;
@@ -311,8 +311,8 @@ export const useOfficeStore = create<OfficeState>((set, get) => ({
     connectWs();
   },
 
-  refreshClis: async () => {
-    const cliResp = await api.discoverClis();
+  refreshClis: async (forceRefresh = false) => {
+    const cliResp = await api.discoverClis(forceRefresh);
     set({ discoveredClis: cliResp.clis });
   },
 

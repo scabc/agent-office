@@ -1,7 +1,9 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { DiscoveredCli } from '../../shared/types.ts';
+import { CLI_DRIVERS } from './cliDrivers.ts';
 
 function isExecutableFile(filePath: string): boolean {
   try {
@@ -48,6 +50,10 @@ function getSearchDirs(): string[] {
           path.join(home, '.volta', 'bin'),
           path.join(home, '.bun', 'bin'),
           path.join(home, '.cargo', 'bin'),
+          path.join(home, '.kiro', 'bin'),
+          path.join(home, '.opencode', 'bin'),
+          path.join(home, '.cursor', 'bin'),
+          path.join(home, 'bin'),
           ...nvmDirs,
           '/usr/bin',
           '/bin',
@@ -109,102 +115,128 @@ async function probeOllamaModels(): Promise<string[]> {
   }
 }
 
+const versionCache = new Map<string, { version: string | null; ts: number }>();
+const VERSION_CACHE_TTL_MS = 30_000;
+
+function stripAnsi(str: string): string {
+  return str.replace(/\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g, '');
+}
+
+export async function probeCliVersion(
+  binaryPath: string,
+  options?: { forceRefresh?: boolean; timeoutMs?: number },
+): Promise<string | null> {
+  const cached = versionCache.get(binaryPath);
+  if (!options?.forceRefresh && cached && Date.now() - cached.ts < VERSION_CACHE_TTL_MS) {
+    return cached.version;
+  }
+  const version = await new Promise<string | null>((resolve) => {
+    execFile(
+      binaryPath,
+      ['--version'],
+      {
+        timeout: options?.timeoutMs ?? 1500,
+        env: { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0' },
+      },
+      (err, stdout, stderr) => {
+        const combined = stripAnsi(`${stdout || ''}\n${stderr || ''}`)
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+        const versionLine =
+          combined.find((l) => !/^warning:/i.test(l)) ||
+          combined.find((l) => /\d+\.\d+/.test(l)) ||
+          combined[0] ||
+          null;
+        const clientVerMatch = versionLine?.match(/client version is\s+([^\s]+)/i);
+        const cleanLine = clientVerMatch ? clientVerMatch[1] : versionLine;
+        if (err && !cleanLine) {
+          resolve(null);
+          return;
+        }
+        resolve(cleanLine ? cleanLine.slice(0, 80) : null);
+      },
+    );
+  });
+  versionCache.set(binaryPath, { version, ts: Date.now() });
+  return version;
+}
+
 export function discoverLocalClisSync(
   overrides: Record<string, string> = {},
   opts?: { overridesOnly?: boolean },
 ): DiscoveredCli[] {
-  const resolveCmd = (id: string, cmd: string) =>
-    opts?.overridesOnly
-      ? checkOverrideExecutable(overrides[id])
-      : findCliExecutable(cmd, overrides[id]);
+  return CLI_DRIVERS.map((driver) => {
+    let binaryPath: string | null = null;
+    if (opts?.overridesOnly) {
+      binaryPath = checkOverrideExecutable(overrides[driver.id]);
+    } else {
+      const overrideHit = checkOverrideExecutable(overrides[driver.id]);
+      if (overrideHit) {
+        binaryPath = overrideHit;
+      } else {
+        for (const cmd of driver.commands) {
+          const hit = findCliExecutable(cmd);
+          if (hit) {
+            binaryPath = hit;
+            break;
+          }
+        }
+      }
+    }
 
-  const claudePath = resolveCmd('claude', 'claude');
-  const codexPath = resolveCmd('codex', 'codex');
-  const geminiPath = resolveCmd('gemini', 'gemini');
-  const opencodePath = resolveCmd('opencode', 'opencode');
-  const qwenPath = resolveCmd('qwen', 'qwen');
-  const aiderPath = resolveCmd('aider', 'aider');
-  const ollamaPath = resolveCmd('ollama', 'ollama');
-
-  return [
-    {
-      id: 'claude',
-      name: 'Claude Code CLI',
-      command: 'claude',
-      binaryPath: claudePath,
-      installed: Boolean(claudePath),
-      recommendedArgs: ['-p', '--output-format', 'text', '--no-session-persistence', '--tools', ''],
-      description: 'Anthropic 官方本地 CLI，默认以无工具只读文本模式安全参与群聊',
-    },
-    {
-      id: 'codex',
-      name: 'OpenAI Codex CLI',
-      command: 'codex',
-      binaryPath: codexPath,
-      installed: Boolean(codexPath),
-      recommendedArgs: ['exec', '--skip-git-repo-check', '-s', 'read-only'],
-      description: 'OpenAI Codex 本地 CLI，以 read-only 沙盒模式参与群聊与代码分析',
-    },
-    {
-      id: 'gemini',
-      name: 'Gemini CLI',
-      command: 'gemini',
-      binaryPath: geminiPath,
-      installed: Boolean(geminiPath),
-      recommendedArgs: ['--approval-mode', 'plan', '-o', 'text'],
-      description: 'Google Gemini 本地 CLI，默认以只读 plan 模式安全讨论',
-    },
-    {
-      id: 'opencode',
-      name: 'OpenCode CLI',
-      command: 'opencode',
-      binaryPath: opencodePath,
-      installed: Boolean(opencodePath),
-      recommendedArgs: ['run'],
-      description: 'OpenCode 本地编码助手 CLI',
-    },
-    {
-      id: 'qwen',
-      name: 'Qwen Code CLI',
-      command: 'qwen',
-      binaryPath: qwenPath,
-      installed: Boolean(qwenPath),
-      recommendedArgs: ['-p'],
-      description: 'Qwen Code 本地命令行助手，支持只读问答与协作',
-    },
-    {
-      id: 'aider',
-      name: 'Aider CLI',
-      command: 'aider',
-      binaryPath: aiderPath,
-      installed: Boolean(aiderPath),
-      recommendedArgs: ['--message', '--no-auto-commits', '--yes-always'],
-      description: 'Aider 本地 AI 结对编程 CLI，适合代码审查与改造建议',
-    },
-    {
-      id: 'ollama',
-      name: 'Ollama (本地模型服务)',
-      command: 'ollama',
-      binaryPath: ollamaPath,
-      installed: Boolean(ollamaPath),
-      recommendedArgs: [],
-      description: '本机已安装 Ollama，支持 CLI 调用或 OpenAI 兼容端点 http://127.0.0.1:11434/v1 接入',
-      models: [],
-    },
-  ];
+    return {
+      id: driver.id,
+      name: driver.name,
+      command: driver.commands[0],
+      binaryPath,
+      installed: Boolean(binaryPath),
+      version: binaryPath ? versionCache.get(binaryPath)?.version ?? null : null,
+      category: driver.category,
+      recommendedArgs: driver.recommendedArgs,
+      suggestedModels: driver.suggestedModels,
+      supportsPermissions: driver.supportsPermissions,
+      supportsStreamJson: driver.supportsStreamJson,
+      supportsWorkingDir: driver.supportsWorkingDir,
+      loginHint: driver.loginHint,
+      description: driver.description,
+      ...(driver.id === 'ollama' ? { models: [] } : {}),
+    };
+  });
 }
 
 export async function discoverLocalClis(
   overrides: Record<string, string> = {},
+  opts?: { forceRefresh?: boolean; probeVersions?: boolean },
 ): Promise<DiscoveredCli[]> {
   const list = discoverLocalClisSync(overrides);
+  const probeTasks: Promise<void>[] = [];
+
   const ollama = list.find((c) => c.id === 'ollama');
   if (ollama?.installed) {
-    const ollamaModels = await probeOllamaModels();
-    ollama.models = ollamaModels;
-    if (ollamaModels.length > 0) {
-      ollama.description = `检测到本地运行中的模型：${ollamaModels.join(', ')}`;
+    probeTasks.push(
+      probeOllamaModels().then((ollamaModels) => {
+        ollama.models = ollamaModels;
+        if (ollamaModels.length > 0) {
+          ollama.suggestedModels = ollamaModels;
+          ollama.description = `检测到本地运行中的模型：${ollamaModels.join(', ')}`;
+        }
+      }),
+    );
+  }
+
+  if (opts?.probeVersions !== false) {
+    for (const item of list) {
+      if (item.installed && item.binaryPath) {
+        probeTasks.push(
+          probeCliVersion(item.binaryPath, { forceRefresh: opts?.forceRefresh }).then((ver) => {
+            item.version = ver;
+          }),
+        );
+      }
     }
   }
+
+  await Promise.all(probeTasks);
   return list;
 }

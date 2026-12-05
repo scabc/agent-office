@@ -569,12 +569,13 @@ export const SettingsModal: React.FC = () => {
                           className="w-full px-2.5 py-1.5 text-xs border border-gray-200 rounded-xl bg-white"
                         >
                           <option value="">自动选择首个可用 CLI</option>
-                          <option value="claude">Claude Code CLI</option>
-                          <option value="codex">Codex CLI</option>
-                          <option value="gemini">Gemini CLI</option>
-                          <option value="opencode">OpenCode CLI</option>
-                          <option value="qwen">Qwen Code CLI</option>
-                          <option value="aider">Aider CLI</option>
+                          {discoveredClis
+                            .filter((c) => c.id !== 'ollama' && c.id !== 'custom')
+                            .map((cli) => (
+                              <option key={cli.id} value={cli.id}>
+                                {cli.name} ({cli.installed ? `已安装${cli.version ? ` · ${cli.version}` : ''}` : '未安装'})
+                              </option>
+                            ))}
                         </select>
                       </div>
                     ) : (
@@ -873,8 +874,15 @@ export const SettingsModal: React.FC = () => {
                         key={cli.id}
                         className="flex flex-col sm:flex-row sm:items-center gap-2 p-2.5 rounded-xl bg-gray-50 border border-gray-200/70"
                       >
-                        <div className="w-44 shrink-0">
-                          <div className="text-xs font-medium text-gray-900">{cli.name}</div>
+                        <div className="w-48 shrink-0">
+                          <div className="text-xs font-medium text-gray-900 flex items-center gap-1.5">
+                            <span>{cli.name}</span>
+                            {cli.version && (
+                              <span className="text-[9.5px] font-mono text-indigo-700 bg-indigo-50 px-1 py-0.5 rounded truncate max-w-[90px]">
+                                {cli.version}
+                              </span>
+                            )}
+                          </div>
                           <div className="text-[10px] text-gray-500 truncate">
                             {cli.binaryPath || '未检测到'}
                           </div>

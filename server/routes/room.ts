@@ -1,5 +1,6 @@
+import fs from 'node:fs';
 import { Router } from 'express';
-import type { RoomStatus } from '../../shared/types.ts';
+import type { CliPermissionMode, CliPresetId, RoomStatus } from '../../shared/types.ts';
 import { discoverLocalClis } from '../adapters/discover.ts';
 import type { OfficeRepo } from '../db/repo.ts';
 import type { OfficeHub } from '../engine/hub.ts';
@@ -174,15 +175,50 @@ export function createRoomRouter(
     res.status(201).json({ agents: created, seeded: true });
   });
 
-  router.post('/local-cli/seed-team', async (_req, res) => {
+  router.post('/local-cli/seed-team', async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      presetIds?: string[];
+      workingDir?: string;
+      permissionMode?: CliPermissionMode;
+      departmentId?: string;
+    };
+    const requestedPresets = Array.isArray(body.presetIds)
+      ? body.presetIds.map((x) => String(x).trim()).filter(Boolean)
+      : null;
+    const cleanWorkingDir = typeof body.workingDir === 'string' && body.workingDir.trim()
+      ? body.workingDir.trim()
+      : undefined;
+    if (cleanWorkingDir) {
+      let validDir = false;
+      try {
+        validDir = fs.statSync(cleanWorkingDir).isDirectory();
+      } catch {
+        validDir = false;
+      }
+      if (!validDir) {
+        res.status(400).json({ error: `工作目录不存在或不可访问：${cleanWorkingDir}` });
+        return;
+      }
+    }
+    const cleanPermMode: CliPermissionMode | undefined =
+      body.permissionMode && ['chat_only', 'read_repo', 'workspace_write'].includes(body.permissionMode)
+        ? body.permissionMode
+        : undefined;
+
     const overrides = repo.getSettings().cliPathOverrides;
     const discovered = await discoverLocalClis(overrides);
-    const installed = discovered.filter(
-      (c) => c.id !== 'ollama' && c.installed && Boolean(c.binaryPath),
-    );
+    const installed = discovered.filter((c) => {
+      if (!c.installed || !c.binaryPath) return false;
+      if (requestedPresets && requestedPresets.length > 0) {
+        return requestedPresets.includes(c.id);
+      }
+      return c.id !== 'ollama';
+    });
     if (installed.length === 0) {
       res.status(400).json({
-        error: '本机未检测到可用的 CLI（claude/codex/gemini/opencode/qwen/aider），请先安装或手动添加自定义命令',
+        error: requestedPresets?.length
+          ? '所选本地 CLI 均未检测到可用可执行文件'
+          : '本机未检测到可用的 CLI，请先安装或手动添加自定义命令',
       });
       return;
     }
@@ -203,12 +239,25 @@ export function createRoomRouter(
       claude: 'Claude 架构师',
       codex: 'Codex 工程师',
       gemini: 'Gemini 策划',
+      agy: 'Antigravity 专家',
       opencode: 'OpenCode 专员',
+      kiro: 'Kiro 工程师',
+      openclaw: 'OpenClaw 助理',
       qwen: 'Qwen 研发',
       aider: 'Aider 协作者',
+      ollama: 'Ollama 本地模型',
+      cursor: 'Cursor 工程师',
+      goose: 'Goose 协作者',
+      amp: 'Amp 专家',
+      copilot: 'Copilot 助手',
+      llm: 'LLM 助手',
     };
 
     const availableDepts = repo.listDepartments();
+    const preferredDeptId =
+      body.departmentId && availableDepts.some((d) => d.id === body.departmentId)
+        ? body.departmentId
+        : undefined;
     const fallbackDeptId = availableDepts[0]?.id || 'dept-eng';
     const created = [];
 
@@ -216,7 +265,7 @@ export function createRoomRouter(
       const cli = installed[i];
       if (existingPresets.has(cli.id)) continue;
       const slot = deptRotation[i % deptRotation.length];
-      const deptId = availableDepts.some((d) => d.id === slot.deptId) ? slot.deptId : fallbackDeptId;
+      const deptId = preferredDeptId || (availableDepts.some((d) => d.id === slot.deptId) ? slot.deptId : fallbackDeptId);
       const agent = repo.createAgent({
         name: nameById[cli.id] || `${cli.name} 专员`,
         department_id: deptId,
@@ -224,8 +273,11 @@ export function createRoomRouter(
         role_prompt: slot.role,
         adapter_type: 'local_cli',
         config: {
-          cliPreset: cli.id as 'claude' | 'codex' | 'gemini' | 'opencode' | 'qwen' | 'aider',
+          cliPreset: cli.id as CliPresetId,
           cliCommand: cli.binaryPath || cli.command,
+          ...(cleanWorkingDir ? { workingDir: cleanWorkingDir } : {}),
+          ...(cleanPermMode ? { cliPermissionMode: cleanPermMode } : {}),
+          ...(cli.id === 'ollama' && cli.models?.[0] ? { model: cli.models[0] } : {}),
         },
         quota_limit: repo.getSettings().defaultQuotaLimit || 10,
       });

@@ -214,7 +214,23 @@ export function validateSettingsPatch(
   }
 
   if ('brainCliPreset' in input) {
-    const allowedCli = new Set(['', 'claude', 'codex', 'gemini', 'opencode', 'qwen', 'aider']);
+    const allowedCli = new Set([
+      '',
+      'claude',
+      'codex',
+      'gemini',
+      'agy',
+      'opencode',
+      'kiro',
+      'openclaw',
+      'qwen',
+      'aider',
+      'cursor',
+      'goose',
+      'amp',
+      'copilot',
+      'llm',
+    ]);
     if (typeof input.brainCliPreset !== 'string' || !allowedCli.has(input.brainCliPreset)) {
       throw new SettingsValidationError('brainCliPreset 不是有效的 CLI 类型');
     }

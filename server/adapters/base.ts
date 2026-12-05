@@ -1,4 +1,12 @@
-import type { AdapterType, Department, MemoryItem, Message, TaskCardMeta, TaskItem } from '../../shared/types.ts';
+import type {
+  AdapterType,
+  AgentTestResult,
+  Department,
+  MemoryItem,
+  Message,
+  TaskCardMeta,
+  TaskItem,
+} from '../../shared/types.ts';
 import type { AgentInternal } from '../db/repo.ts';
 import { OFFICE_ACTIONS } from '../engine/actions.ts';
 import type { ResolvedAttachment } from '../engine/uploads.ts';
@@ -36,15 +44,16 @@ export interface TurnResult {
   usageCost?: number;
 }
 
-export interface HealthCheckResult {
-  ok: boolean;
-  message: string;
-}
+export type HealthCheckResult = AgentTestResult;
 
 export interface AgentAdapter {
   readonly type: AdapterType;
   runTurn(ctx: TurnContext): Promise<TurnResult>;
-  healthCheck?(agent: AgentInternal): Promise<HealthCheckResult>;
+  healthCheck?(
+    agent: AgentInternal,
+    cliPathOverrides?: Record<string, string>,
+    opts?: { liveProbe?: boolean },
+  ): Promise<HealthCheckResult>;
 }
 
 export function buildOfficeSystemPrompt(ctx: TurnContext): string {

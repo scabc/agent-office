@@ -41,18 +41,42 @@ export function hydrateShellPath(options?: { probeShell?: boolean }): string {
           '/bin',
         ];
 
+  const PROXY_KEYS = [
+    'HTTP_PROXY',
+    'HTTPS_PROXY',
+    'ALL_PROXY',
+    'NO_PROXY',
+    'http_proxy',
+    'https_proxy',
+    'all_proxy',
+    'no_proxy',
+  ];
+
   let shellDirs: string[] = [];
   const shouldProbeShell = options?.probeShell ?? true;
   if (shouldProbeShell && (process.platform === 'darwin' || process.platform === 'linux')) {
     const userShell = process.env.SHELL || (process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash');
     try {
-      const raw = execFileSync(userShell, ['-ilc', 'printf %s "$PATH"'], {
+      const probeExpr = [
+        'printf "PATH=%s\\n" "$PATH"',
+        ...PROXY_KEYS.map((k) => `if [ -n "\${${k}:-}" ]; then printf "${k}=%s\\n" "\$${k}"; fi`),
+      ].join('; ');
+      const raw = execFileSync(userShell, ['-ilc', probeExpr], {
         encoding: 'utf8',
         timeout: 2500,
         stdio: ['ignore', 'pipe', 'ignore'],
-      }).trim();
-      if (raw) {
-        shellDirs = raw.split(path.delimiter).filter(Boolean);
+      });
+      for (const line of raw.split(/\r?\n/)) {
+        const eqIdx = line.indexOf('=');
+        if (eqIdx <= 0) continue;
+        const key = line.slice(0, eqIdx).trim();
+        const val = line.slice(eqIdx + 1).trim();
+        if (!val) continue;
+        if (key === 'PATH') {
+          shellDirs = val.split(path.delimiter).filter(Boolean);
+        } else if (PROXY_KEYS.includes(key) && !process.env[key]) {
+          process.env[key] = val;
+        }
       }
     } catch {
       // ignore login shell probe failure and rely on standardDirs

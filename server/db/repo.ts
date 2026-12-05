@@ -135,6 +135,15 @@ export function toPublicAgent(row: AgentRow | AgentInternal, secrets?: SecretsSt
       reasoningEffort: config.reasoningEffort,
       cliPreset: config.cliPreset,
       cliCommand: config.cliCommand,
+      cliArgs: config.cliArgs,
+      cliExtraArgs: config.cliExtraArgs,
+      cliInputMode: config.cliInputMode,
+      cliPermissionMode: config.cliPermissionMode,
+      cliTimeoutSec: config.cliTimeoutSec,
+      workingDir: config.workingDir,
+      cliEnvKeys: config.cliEnv
+        ? Object.keys(config.cliEnv).filter((k) => Boolean(k.trim()))
+        : undefined,
       hasApiKey: Boolean(resolvedKey && resolvedKey.trim()),
       apiKeyPreview: maskApiKey(resolvedKey),
       mcpEndpoint: config.mcpEndpoint,
@@ -628,9 +637,23 @@ export class OfficeRepo {
     if (patch.config?.apiKey && patch.config.apiKey.trim()) {
       this.secrets.setAgentKey(id, patch.config.apiKey.trim());
     }
-    const mergedConfig = stripApiKeyFromConfig(
+    let mergedConfig = stripApiKeyFromConfig(
       patch.config ? { ...existing.config, ...patch.config } : existing.config,
     );
+    if (patch.config && 'cliEnv' in patch.config) {
+      if (patch.config.cliEnv && typeof patch.config.cliEnv === 'object') {
+        const cleanEnv: Record<string, string> = {};
+        for (const [k, v] of Object.entries(patch.config.cliEnv)) {
+          if (k.trim() && typeof v === 'string') cleanEnv[k.trim()] = v;
+        }
+        mergedConfig = {
+          ...mergedConfig,
+          cliEnv: Object.keys(cleanEnv).length > 0 ? cleanEnv : undefined,
+        };
+      } else {
+        delete mergedConfig.cliEnv;
+      }
+    }
 
     this.db
       .prepare(

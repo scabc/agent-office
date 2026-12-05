@@ -3,12 +3,14 @@ import type {
   AgentConfig,
   AgentPublic,
   AgentStatus,
+  AgentTestResult,
   ApprovalRequest,
   AttachmentRef,
   AuthStatus,
   BackupFileInfo,
   BrainCliPreset,
   BrainSource,
+  CliPermissionMode,
   Department,
   DiscoveredCli,
   LogEntry,
@@ -73,7 +75,8 @@ export const api = {
 
   // Bootstrap & Discovery
   getBootstrap: () => request<OfficeSnapshot>('/api/bootstrap'),
-  discoverClis: () => request<{ clis: DiscoveredCli[] }>('/api/adapters/discover'),
+  discoverClis: (refresh = false) =>
+    request<{ clis: DiscoveredCli[] }>(`/api/adapters/discover${refresh ? '?refresh=1' : ''}`),
 
   // Settings & Provider Secrets
   getSettings: () => request<{ settings: OfficeSettings }>('/api/settings'),
@@ -105,8 +108,12 @@ export const api = {
     request<Department>(`/api/departments/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteDepartment: (id: string) =>
     request<{ ok: boolean }>(`/api/departments/${id}`, { method: 'DELETE' }),
-  testAgentConnection: (body: { adapter_type: AdapterType; config: AgentConfig }) =>
-    request<{ ok: boolean; message: string }>('/api/agents/test', {
+  testAgentConnection: (body: {
+    adapter_type: AdapterType;
+    config: AgentConfig;
+    liveProbe?: boolean;
+  }) =>
+    request<AgentTestResult>('/api/agents/test', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
@@ -140,9 +147,15 @@ export const api = {
     request<{ agent: AgentPublic }>(`/api/agents/${id}/reset-quota`, { method: 'POST' }),
   seedDemoTeam: () =>
     request<{ agents: AgentPublic[]; seeded: boolean }>('/api/demo/seed-team', { method: 'POST' }),
-  seedLocalCliTeam: () =>
+  seedLocalCliTeam: (body?: {
+    presetIds?: string[];
+    workingDir?: string;
+    permissionMode?: CliPermissionMode;
+    departmentId?: string;
+  }) =>
     request<{ agents: AgentPublic[]; totalInstalled: number }>('/api/local-cli/seed-team', {
       method: 'POST',
+      body: JSON.stringify(body || {}),
     }),
 
   // Messages & Approvals

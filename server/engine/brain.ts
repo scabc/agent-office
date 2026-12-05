@@ -173,7 +173,22 @@ export class BrainEngine {
     let provider: ProviderId = settings.brainProvider || 'openai';
     const explicitCliPreset: BrainCliPreset = settings.brainCliPreset || '';
     const detectedClis = this.getDetectedRunnableClis(settings);
-    const preferredOrder: string[] = ['claude', 'codex', 'gemini', 'opencode', 'qwen', 'aider'];
+    const preferredOrder: string[] = [
+      'claude',
+      'codex',
+      'gemini',
+      'agy',
+      'opencode',
+      'kiro',
+      'openclaw',
+      'qwen',
+      'aider',
+      'cursor',
+      'goose',
+      'amp',
+      'copilot',
+      'llm',
+    ];
     const orderedClis = [...detectedClis].sort(
       (a, b) =>
         (preferredOrder.indexOf(a.id) === -1 ? 99 : preferredOrder.indexOf(a.id)) -

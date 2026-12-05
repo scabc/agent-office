@@ -14,16 +14,18 @@ export function createAgentsRouter(
 ): Router {
   const router = Router();
 
-  router.get('/adapters/discover', async (_req, res) => {
+  router.get('/adapters/discover', async (req, res) => {
     const overrides = repo.getSettings().cliPathOverrides;
-    const clis = await discoverLocalClis(overrides);
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const clis = await discoverLocalClis(overrides, { forceRefresh });
     res.json({ clis });
   });
 
   router.post('/agents/test', async (req, res) => {
-    const { adapter_type, config } = req.body as {
+    const { adapter_type, config, liveProbe } = req.body as {
       adapter_type?: AdapterType;
       config?: AgentConfig;
+      liveProbe?: boolean;
     };
     if (!adapter_type) {
       res.status(400).json({ ok: false, message: '缺少适配器类型' });
@@ -81,7 +83,7 @@ export function createAgentsRouter(
       res.json({ ok: true, message: '该适配器类型已预留' });
       return;
     }
-    const result = await adapter.healthCheck(dummy);
+    const result = await adapter.healthCheck(dummy, overrides, { liveProbe: Boolean(liveProbe) });
     res.json(result);
   });
 

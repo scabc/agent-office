@@ -1,8 +1,8 @@
 import { spawn } from 'node:child_process';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { CliInputMode, CliPermissionMode } from '../../shared/types.ts';
 import type { AgentInternal } from '../db/repo.ts';
 import {
   buildOfficeSystemPrompt,
@@ -14,19 +14,190 @@ import {
   type TurnContext,
   type TurnResult,
 } from './base.ts';
-import { findCliExecutable } from './discover.ts';
+import {
+  buildCliInvocation,
+  createCliOutputParser,
+  getCliDriverSpec,
+  type ParsedCliOutput,
+} from './cliDrivers.ts';
+import { findCliExecutable, probeCliVersion } from './discover.ts';
 
 function stripAnsi(str: string): string {
   return str.replace(/\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g, '');
 }
 
+const BLOCKED_ENV_KEYS = new Set([
+  'LD_PRELOAD',
+  'LD_LIBRARY_PATH',
+  'DYLD_INSERT_LIBRARIES',
+  'DYLD_LIBRARY_PATH',
+  'DYLD_FRAMEWORK_PATH',
+  'NODE_OPTIONS',
+]);
+
+function sanitizeCliEnv(extraEnv?: Record<string, string>): NodeJS.ProcessEnv {
+  const merged: NodeJS.ProcessEnv = { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0' };
+  if (!extraEnv) return merged;
+  for (const [rawK, rawV] of Object.entries(extraEnv)) {
+    const k = rawK.trim();
+    if (!k || BLOCKED_ENV_KEYS.has(k.toUpperCase())) continue;
+    if (typeof rawV === 'string') {
+      merged[k] = rawV;
+    }
+  }
+  return merged;
+}
+
+function resolveValidatedWorkingDir(workingDir?: string): string {
+  const trimmed = workingDir?.trim();
+  if (trimmed) {
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(trimmed);
+    } catch {
+      throw new Error(`指定工作目录不存在或不可访问：${trimmed}`);
+    }
+    if (!stat.isDirectory()) {
+      throw new Error(`指定工作路径不是目录：${trimmed}`);
+    }
+    return trimmed;
+  }
+  return process.cwd() === '/' || process.cwd().includes('.app/Contents')
+    ? os.homedir()
+    : process.cwd();
+}
+
 export class LocalCliAdapter implements AgentAdapter {
   readonly type = 'local_cli' as const;
+
+  private resolveBinary(opts: {
+    preset: string;
+    cliCommand?: string;
+    cliPathOverrides?: Record<string, string>;
+  }): { binaryPath: string; rawCmd: string } {
+    const preset = opts.preset || 'custom';
+    const overrideCmd = preset !== 'custom' ? opts.cliPathOverrides?.[preset]?.trim() : undefined;
+    const driver = getCliDriverSpec(preset);
+    const candidates = [
+      overrideCmd,
+      opts.cliCommand?.trim(),
+      ...(driver?.commands ?? (preset !== 'custom' ? [preset] : [])),
+    ].filter((c): c is string => Boolean(c));
+
+    for (const candidate of candidates) {
+      const hit = findCliExecutable(candidate, overrideCmd && candidate === overrideCmd ? overrideCmd : undefined);
+      if (hit) {
+        return { binaryPath: hit, rawCmd: candidate };
+      }
+    }
+    throw new Error(`未找到可执行的本地 CLI 命令: ${candidates[0] || '(空)'}`);
+  }
+
+  async runStructuredPrompt(opts: {
+    preset: string;
+    cliCommand?: string;
+    cliArgs?: string[];
+    cliExtraArgs?: string[];
+    cliInputMode?: CliInputMode;
+    cliPermissionMode?: CliPermissionMode;
+    cliTimeoutSec?: number;
+    cliEnv?: Record<string, string>;
+    model?: string;
+    prompt: string;
+    cliPathOverrides?: Record<string, string>;
+    workingDir?: string;
+    streamJson?: boolean;
+    signal?: AbortSignal;
+    onChunk?: (text: string) => void;
+  }): Promise<ParsedCliOutput> {
+    const { binaryPath } = this.resolveBinary(opts);
+    const cwd = resolveValidatedWorkingDir(opts.workingDir);
+    const driver = getCliDriverSpec(opts.preset);
+    const plan = buildCliInvocation({
+      preset: opts.preset || 'custom',
+      cliArgs: opts.cliArgs,
+      cliInputMode: opts.cliInputMode,
+      prompt: opts.prompt,
+      model: opts.model,
+      permissionMode: opts.cliPermissionMode,
+      workingDir: opts.workingDir?.trim() || undefined,
+      streamJson: Boolean(opts.streamJson),
+      extraArgs: opts.cliExtraArgs,
+    });
+
+    const timeoutMs =
+      Math.max(15, Math.min(600, Number(opts.cliTimeoutSec) || 90)) * 1000;
+    const env = sanitizeCliEnv(opts.cliEnv);
+    const parser = createCliOutputParser(plan.useStreamJsonParser, opts.onChunk);
+
+    try {
+      const stdout = await this.execProcess(
+        binaryPath,
+        plan.args,
+        plan.stdinPayload,
+        cwd,
+        env,
+        timeoutMs,
+        opts.signal,
+        (chunk) => {
+          if (!plan.codexOutFile) {
+            parser.push(stripAnsi(chunk));
+          }
+        },
+        driver?.loginHint,
+      );
+
+      if (plan.codexOutFile && fs.existsSync(plan.codexOutFile)) {
+        const fileText = stripAnsi(fs.readFileSync(plan.codexOutFile, 'utf8')).trim();
+        if (fileText) {
+          opts.onChunk?.(fileText);
+          return {
+            text: fileText,
+            usageCost: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            sawStructuredJson: false,
+          };
+        }
+      }
+
+      if (plan.useStreamJsonParser) {
+        const parsed = parser.finish();
+        return {
+          ...parsed,
+          text: stripAnsi(parsed.text).trim(),
+        };
+      }
+
+      return {
+        text: stripAnsi(stdout).trim(),
+        usageCost: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        sawStructuredJson: false,
+      };
+    } finally {
+      for (const tmpFile of plan.tempFiles) {
+        if (fs.existsSync(tmpFile)) {
+          try {
+            fs.unlinkSync(tmpFile);
+          } catch {
+            // ignore temp file cleanup error
+          }
+        }
+      }
+    }
+  }
 
   async runRawPrompt(opts: {
     preset: string;
     cliCommand?: string;
     cliArgs?: string[];
+    cliExtraArgs?: string[];
+    cliInputMode?: CliInputMode;
+    cliPermissionMode?: CliPermissionMode;
+    cliTimeoutSec?: number;
+    cliEnv?: Record<string, string>;
     model?: string;
     prompt: string;
     cliPathOverrides?: Record<string, string>;
@@ -34,92 +205,11 @@ export class LocalCliAdapter implements AgentAdapter {
     signal?: AbortSignal;
     onChunk?: (text: string) => void;
   }): Promise<string> {
-    const preset = opts.preset || 'custom';
-    const overrideCmd = preset !== 'custom' ? opts.cliPathOverrides?.[preset]?.trim() : undefined;
-    const rawCmd =
-      overrideCmd || opts.cliCommand?.trim() || (preset !== 'custom' ? preset : '');
-    const binaryPath = findCliExecutable(rawCmd, overrideCmd);
-    if (!binaryPath) {
-      throw new Error(`未找到可执行的本地 CLI 命令: ${rawCmd || '(空)'}`);
-    }
-
-    const fullPrompt = opts.prompt;
-    let args: string[] = [];
-    let stdinPayload: string | null = fullPrompt;
-    let codexOutFile: string | null = null;
-    const model = opts.model?.trim();
-
-    if (preset === 'claude') {
-      args = ['-p', '--output-format', 'text', '--no-session-persistence', '--tools', ''];
-      if (model) args.push('--model', model);
-    } else if (preset === 'codex') {
-      codexOutFile = path.join(os.tmpdir(), `agent-office-codex-${crypto.randomUUID()}.txt`);
-      args = ['exec', '--skip-git-repo-check', '-s', 'read-only', '-o', codexOutFile];
-      if (model) args.push('-m', model);
-      args.push('-');
-    } else if (preset === 'gemini') {
-      args = ['-p', fullPrompt, '-o', 'text', '--approval-mode', 'plan'];
-      if (model) args.push('-m', model);
-      stdinPayload = null;
-    } else if (preset === 'opencode') {
-      args = ['run', fullPrompt];
-      stdinPayload = null;
-    } else if (preset === 'qwen') {
-      args = ['-p', fullPrompt];
-      if (model) args.push('-m', model);
-      stdinPayload = null;
-    } else if (preset === 'aider') {
-      args = ['--message', fullPrompt, '--no-auto-commits', '--yes-always', '--no-pretty'];
-      if (model) args.push('--model', model);
-      stdinPayload = null;
-    } else if (preset === 'ollama') {
-      args = ['run', model || 'qwen2.5:7b', fullPrompt];
-      stdinPayload = null;
-    } else {
-      const configuredArgs = opts.cliArgs ?? [];
-      let replaced = false;
-      args = configuredArgs.map((arg) => {
-        if (arg.includes('{{prompt}}')) {
-          replaced = true;
-          return arg.replace(/\{\{prompt\}\}/g, fullPrompt);
-        }
-        return arg;
-      });
-      if (replaced) stdinPayload = null;
-    }
-
-    const safeDefaultCwd =
-      process.cwd() === '/' || process.cwd().includes('.app/Contents')
-        ? os.homedir()
-        : process.cwd();
-    const cwd = opts.workingDir?.trim() || safeDefaultCwd;
-
-    try {
-      const stdout = await this.execProcess(binaryPath, args, stdinPayload, cwd, opts.signal, (chunk) => {
-        if (!codexOutFile && opts.onChunk) {
-          opts.onChunk(stripAnsi(chunk));
-        }
-      });
-
-      let rawOutput = stdout;
-      if (codexOutFile && fs.existsSync(codexOutFile)) {
-        const fileText = fs.readFileSync(codexOutFile, 'utf8').trim();
-        if (fileText) {
-          rawOutput = fileText;
-          opts.onChunk?.(fileText);
-        }
-      }
-
-      return stripAnsi(rawOutput).trim();
-    } finally {
-      if (codexOutFile && fs.existsSync(codexOutFile)) {
-        try {
-          fs.unlinkSync(codexOutFile);
-        } catch {
-          // ignore cleanup failure
-        }
-      }
-    }
+    const res = await this.runStructuredPrompt({
+      ...opts,
+      streamJson: false,
+    });
+    return res.text;
   }
 
   async runTurn(ctx: TurnContext): Promise<TurnResult> {
@@ -137,19 +227,25 @@ export class LocalCliAdapter implements AgentAdapter {
       .filter(Boolean)
       .join('\n');
 
-    const cleaned = await this.runRawPrompt({
+    const res = await this.runStructuredPrompt({
       preset,
       cliCommand: ctx.agent.config.cliCommand,
       cliArgs: ctx.agent.config.cliArgs,
+      cliExtraArgs: ctx.agent.config.cliExtraArgs,
+      cliInputMode: ctx.agent.config.cliInputMode,
+      cliPermissionMode: ctx.agent.config.cliPermissionMode,
+      cliTimeoutSec: ctx.agent.config.cliTimeoutSec,
+      cliEnv: ctx.agent.config.cliEnv,
       model: ctx.agent.config.model,
       prompt: fullPrompt,
       cliPathOverrides: ctx.cliPathOverrides,
       workingDir: ctx.agent.config.workingDir,
+      streamJson: true,
       signal: ctx.signal,
       onChunk: ctx.onDelta,
     });
 
-    const parsed = extractActionAndTaskMarkers(cleaned);
+    const parsed = extractActionAndTaskMarkers(res.text);
     return {
       text:
         parsed.cleanText ||
@@ -158,7 +254,7 @@ export class LocalCliAdapter implements AgentAdapter {
           : '（CLI 未返回文本）'),
       proposedActions: parsed.proposedActions,
       taskCard: parsed.taskCard,
-      usageCost: 0,
+      usageCost: res.usageCost || 0,
     };
   }
 
@@ -167,8 +263,11 @@ export class LocalCliAdapter implements AgentAdapter {
     args: string[],
     stdinPayload: string | null,
     cwd: string,
+    env: NodeJS.ProcessEnv,
+    timeoutMs: number,
     externalSignal?: AbortSignal,
     onChunk?: (text: string) => void,
+    loginHint?: string,
   ): Promise<string> {
     const MAX_OUTPUT_BYTES = 512 * 1024;
     return new Promise((resolve, reject) => {
@@ -181,7 +280,7 @@ export class LocalCliAdapter implements AgentAdapter {
       const child = spawn(binaryPath, args, {
         cwd,
         detached: useDetachedGroup,
-        env: { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0' },
+        env,
         stdio: ['pipe', 'pipe', 'pipe'],
       });
 
@@ -264,8 +363,9 @@ export class LocalCliAdapter implements AgentAdapter {
       };
 
       const timeout = setTimeout(() => {
-        triggerTermination(new Error(`本地 CLI 执行超时（>90s）：${path.basename(binaryPath)}`));
-      }, 90_000);
+        const sec = Math.round(timeoutMs / 1000);
+        triggerTermination(new Error(`本地 CLI 执行超时（>${sec}s）：${path.basename(binaryPath)}`));
+      }, timeoutMs);
 
       const onAbort = () => {
         triggerTermination(new Error('操作已取消'));
@@ -316,7 +416,14 @@ export class LocalCliAdapter implements AgentAdapter {
           resolve(stdout);
         } else {
           const msg = stripAnsi(stderr).trim() || `退出码 ${code}`;
-          reject(new Error(`本地 CLI 执行失败 (${path.basename(binaryPath)}): ${msg.slice(0, 320)}`));
+          const hintSuffix = loginHint && /auth|login|key|unauthorized|token|credential|未登录/i.test(msg)
+            ? `（建议：${loginHint}）`
+            : '';
+          reject(
+            new Error(
+              `本地 CLI 执行失败 (${path.basename(binaryPath)}): ${msg.slice(0, 320)}${hintSuffix}`,
+            ),
+          );
         }
       });
 
@@ -327,14 +434,86 @@ export class LocalCliAdapter implements AgentAdapter {
     });
   }
 
-  async healthCheck(agent: AgentInternal, cliPathOverrides?: Record<string, string>): Promise<HealthCheckResult> {
+  async healthCheck(
+    agent: AgentInternal,
+    cliPathOverrides?: Record<string, string>,
+    opts?: { liveProbe?: boolean },
+  ): Promise<HealthCheckResult> {
+    const start = Date.now();
     const preset = agent.config.cliPreset || 'custom';
-    const overrideCmd = preset !== 'custom' ? cliPathOverrides?.[preset]?.trim() : undefined;
-    const rawCmd = overrideCmd || agent.config.cliCommand?.trim() || (preset !== 'custom' ? preset : '');
-    const bin = findCliExecutable(rawCmd, overrideCmd);
-    if (!bin) {
-      return { ok: false, message: `未检测到可执行文件：${rawCmd || '(未指定)'}` };
+    const driver = getCliDriverSpec(preset);
+    let binaryPath: string;
+    try {
+      binaryPath = this.resolveBinary({
+        preset,
+        cliCommand: agent.config.cliCommand,
+        cliPathOverrides,
+      }).binaryPath;
+    } catch (err) {
+      return {
+        ok: false,
+        message: (err as Error).message,
+        hint: driver?.loginHint,
+      };
     }
-    return { ok: true, message: `已就绪 (${bin})` };
+
+    try {
+      resolveValidatedWorkingDir(agent.config.workingDir);
+    } catch (err) {
+      return {
+        ok: false,
+        message: (err as Error).message,
+        binaryPath,
+      };
+    }
+
+    const version = await probeCliVersion(binaryPath, { forceRefresh: true, timeoutMs: 2500 });
+    const fastLatency = Date.now() - start;
+
+    if (!opts?.liveProbe) {
+      return {
+        ok: true,
+        message: version ? `已就绪 (${version} · ${binaryPath})` : `已就绪 (${binaryPath})`,
+        version,
+        binaryPath,
+        latencyMs: fastLatency,
+      };
+    }
+
+    const probeStart = Date.now();
+    try {
+      const output = await this.runRawPrompt({
+        preset,
+        cliCommand: agent.config.cliCommand,
+        cliArgs: agent.config.cliArgs,
+        cliExtraArgs: agent.config.cliExtraArgs,
+        cliInputMode: agent.config.cliInputMode,
+        cliPermissionMode: agent.config.cliPermissionMode || 'chat_only',
+        cliTimeoutSec: Math.min(25, Number(agent.config.cliTimeoutSec) || 20),
+        cliEnv: agent.config.cliEnv,
+        model: agent.config.model,
+        prompt: '请只回复两个字：就绪',
+        cliPathOverrides,
+        workingDir: agent.config.workingDir,
+      });
+      const latencyMs = Date.now() - probeStart;
+      return {
+        ok: true,
+        message: `真实对话测试通过 (${latencyMs}ms)`,
+        version,
+        binaryPath,
+        latencyMs,
+        sampleOutput: output.slice(0, 120) || '（无输出文本）',
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message: (err as Error).message,
+        version,
+        binaryPath,
+        latencyMs: Date.now() - probeStart,
+        hint: driver?.loginHint,
+      };
+    }
   }
 }
