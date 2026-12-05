@@ -5,6 +5,7 @@ import { useOfficeStore } from '../store/useOfficeStore';
 import { AvatarBadge } from './AvatarBadge';
 import { ChevronDownIcon, ChevronRightIcon, StopIcon, ZoneCollabIcon } from './icons';
 import { MessageBubble } from './MessageBubble';
+import { MessageTracePanel } from './MessageTracePanel';
 
 interface DiscussionCollapseCardProps {
   discussion: Discussion;
@@ -31,8 +32,9 @@ const DiscussionStreams: React.FC<{
         return (
           <div key={sb.tempId} className="flex items-start gap-2.5 opacity-90">
             <AvatarBadge name={ag?.name || 'A'} color={ag?.color || '#4A6CF7'} status="working" size="sm" />
-            <div className="rounded-2xl rounded-tl-sm bg-white border border-gray-200 px-3 py-2 text-xs text-gray-700 whitespace-pre-wrap">
-              {sb.text}
+            <div className="rounded-2xl rounded-tl-sm bg-white border border-gray-200 px-3 py-2 text-xs text-gray-700 whitespace-pre-wrap max-w-full">
+              {sb.traceSteps.length > 0 && <MessageTracePanel steps={sb.traceSteps} live compact />}
+              {sb.text || <span className="text-gray-400">正在执行工具…</span>}
               <span className="inline-block w-1.5 h-3.5 bg-indigo-500 ml-1 animate-pulse align-middle" />
             </div>
           </div>

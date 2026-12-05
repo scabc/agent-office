@@ -101,7 +101,7 @@ describe('Production features & acceptance criteria (a)-(e)', () => {
     expect(app2.repo.getSettings().maxRelayRounds).toBe(2);
     expect(app2.repo.getSettings().uiTheme).toBe('classic');
     expect(app2.repo.getMainRoom()?.name).toBe('核心研发群');
-    expect(app2.repo.getSchemaVersion()).toBe(4);
+    expect(app2.repo.getSchemaVersion()).toBe(5);
   });
 
   it('(b) stores keys in 0600 secrets.json, migrates legacy DB keys, replaces provider key cleanly, and tests connection truthfully', async () => {

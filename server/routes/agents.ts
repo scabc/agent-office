@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import type { AdapterType, AgentConfig, AgentStatus } from '../../shared/types.ts';
+import { getCliDriverSpec } from '../adapters/cliDrivers.ts';
 import { probeCliModels } from '../adapters/cliModels.ts';
 import { discoverLocalClis } from '../adapters/discover.ts';
 import { getAdapter } from '../adapters/index.ts';
@@ -215,6 +216,54 @@ export function createAgentsRouter(
       },
     });
     res.json({ agent: updated });
+  });
+
+  router.get('/agents/:id/session', (req, res) => {
+    const agent = repo.getAgentInternal(req.params.id);
+    if (!agent) {
+      res.status(404).json({ error: 'Agent 不存在' });
+      return;
+    }
+    const roomId = String(req.query.room_id || 'room-main').trim() || 'room-main';
+    const driver = getCliDriverSpec(agent.config.cliPreset);
+    const session = repo.getCliSession(roomId, agent.id) ?? null;
+    res.json({
+      session,
+      supportsSessionResume: Boolean(driver?.supportsSessionResume),
+    });
+  });
+
+  router.delete('/agents/:id/session', (req, res) => {
+    const agent = repo.getAgentInternal(req.params.id);
+    if (!agent) {
+      res.status(404).json({ error: 'Agent 不存在' });
+      return;
+    }
+    const roomId = typeof req.query.room_id === 'string' ? req.query.room_id.trim() : '';
+    const cleared = roomId
+      ? repo.clearCliSession(roomId, agent.id)
+        ? 1
+        : 0
+      : repo.clearAllCliSessionsForAgent(agent.id);
+    res.json({ ok: true, cleared });
+  });
+
+  router.post('/agents/:id/probe', async (req, res) => {
+    const agent = repo.getAgentInternal(req.params.id);
+    if (!agent) {
+      res.status(404).json({ error: 'Agent 不存在' });
+      return;
+    }
+    const liveProbe = Boolean((req.body as { liveProbe?: boolean } | undefined)?.liveProbe);
+    const adapter = getAdapter(agent.adapter_type);
+    if (!adapter.healthCheck) {
+      res.json({ ok: true, message: '该适配器类型已预留' });
+      return;
+    }
+    const result = await adapter.healthCheck(agent, repo.getSettings().cliPathOverrides, {
+      liveProbe,
+    });
+    res.json(result);
   });
 
   router.delete('/agents/:id', (req, res) => {

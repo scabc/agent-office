@@ -2,7 +2,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { CliInputMode, CliPermissionMode, CliPresetId, DiscoveredCli } from '../../shared/types.ts';
+import type {
+  AgentTraceStep,
+  CliInputMode,
+  CliPermissionMode,
+  CliPresetId,
+  DiscoveredCli,
+} from '../../shared/types.ts';
 
 export interface CliInvocationContext {
   prompt: string;
@@ -11,6 +17,8 @@ export interface CliInvocationContext {
   workingDir?: string;
   streamJson: boolean;
   extraArgs?: string[];
+  sessionId?: string;
+  persistSession?: boolean;
 }
 
 export interface CliInvocationPlan {
@@ -31,6 +39,7 @@ export interface CliDriverSpec {
   supportsPermissions: boolean;
   supportsStreamJson: boolean;
   supportsWorkingDir: boolean;
+  supportsSessionResume?: boolean;
   loginHint: string;
   description: string;
   buildInvocation: (ctx: CliInvocationContext) => CliInvocationPlan;
@@ -51,10 +60,17 @@ export const CLI_DRIVERS: CliDriverSpec[] = [
     supportsPermissions: true,
     supportsStreamJson: true,
     supportsWorkingDir: true,
+    supportsSessionResume: true,
     loginHint: '如提示未登录，请在终端执行 claude login 完成授权',
     description: 'Anthropic 官方本地 CLI，支持流式 JSON、权限档位切换与工程目录读取',
-    buildInvocation: ({ prompt, model, permissionMode, workingDir, streamJson, extraArgs }) => {
-      const args: string[] = ['-p', '--no-session-persistence'];
+    buildInvocation: ({ prompt, model, permissionMode, workingDir, streamJson, extraArgs, sessionId, persistSession }) => {
+      const args: string[] = ['-p'];
+      if (!persistSession && !sessionId) {
+        args.push('--no-session-persistence');
+      }
+      if (sessionId) {
+        args.push('--resume', sessionId);
+      }
       if (permissionMode === 'chat_only') {
         args.push('--tools', '');
       } else if (permissionMode === 'read_repo') {
@@ -89,13 +105,35 @@ export const CLI_DRIVERS: CliDriverSpec[] = [
     supportsPermissions: true,
     supportsStreamJson: true,
     supportsWorkingDir: true,
+    supportsSessionResume: true,
     loginHint: '如提示未登录，请在终端执行 codex login 或配置 OPENAI_API_KEY',
     description: 'OpenAI Codex 本地 CLI，支持只读/工作区写入沙盒、仓库目录指定与 JSON 流',
-    buildInvocation: ({ prompt, model, permissionMode, workingDir, streamJson, extraArgs }) => {
+    buildInvocation: ({ prompt, model, permissionMode, workingDir, streamJson, extraArgs, sessionId }) => {
       const sandbox = permissionMode === 'workspace_write' ? 'workspace-write' : 'read-only';
-      const args = ['exec', '--skip-git-repo-check', '-s', sandbox];
       let codexOutFile: string | null = null;
       const tempFiles: string[] = [];
+      if (sessionId) {
+        const args = ['exec', 'resume', '--skip-git-repo-check'];
+        if (streamJson) {
+          args.push('--json');
+        } else {
+          codexOutFile = path.join(os.tmpdir(), `agent-office-codex-${crypto.randomUUID()}.txt`);
+          tempFiles.push(codexOutFile);
+          args.push('-o', codexOutFile);
+        }
+        if (model) args.push('-m', model);
+        args.push('-c', `sandbox_mode="${sandbox}"`);
+        if (extraArgs?.length) args.push(...extraArgs);
+        args.push(sessionId, '-');
+        return {
+          args,
+          stdinPayload: prompt,
+          tempFiles,
+          codexOutFile,
+          useStreamJsonParser: streamJson,
+        };
+      }
+      const args = ['exec', '--skip-git-repo-check', '-s', sandbox];
       if (streamJson) {
         args.push('--json');
       } else {
@@ -126,11 +164,13 @@ export const CLI_DRIVERS: CliDriverSpec[] = [
     supportsPermissions: true,
     supportsStreamJson: true,
     supportsWorkingDir: true,
+    supportsSessionResume: true,
     loginHint: '如提示未认证，请在终端运行 gemini 完成 Google 登录或配置 GEMINI_API_KEY',
     description: 'Google Gemini CLI，支持 stdin 长上下文透传、plan/auto_edit 模式与流式 JSON',
-    buildInvocation: ({ prompt, model, permissionMode, streamJson, extraArgs }) => {
+    buildInvocation: ({ prompt, model, permissionMode, streamJson, extraArgs, sessionId }) => {
       const approvalMode = permissionMode === 'workspace_write' ? 'auto_edit' : 'plan';
       const args = ['--approval-mode', approvalMode, '-o', streamJson ? 'stream-json' : 'text'];
+      if (sessionId) args.push('--resume', sessionId);
       if (model) args.push('-m', model);
       if (extraArgs?.length) args.push(...extraArgs);
       // Use stdin for long prompts to avoid ARG_MAX truncation, short inline -p when compact
@@ -152,11 +192,13 @@ export const CLI_DRIVERS: CliDriverSpec[] = [
     supportsPermissions: true,
     supportsStreamJson: true,
     supportsWorkingDir: true,
+    supportsSessionResume: true,
     loginHint: '请确认 Antigravity 客户端或 agy CLI 已完成本机登录授权',
     description: 'Antigravity 官方本地 CLI，支持多模型调度、plan/accept-edits 档位与 stream-json',
-    buildInvocation: ({ prompt, model, permissionMode, workingDir, streamJson, extraArgs }) => {
+    buildInvocation: ({ prompt, model, permissionMode, workingDir, streamJson, extraArgs, sessionId }) => {
       const mode = permissionMode === 'workspace_write' ? 'accept-edits' : 'plan';
       const args = ['-p', '--mode', mode, '--output-format', streamJson ? 'stream-json' : 'text'];
+      if (sessionId) args.push('--resume', sessionId);
       if (workingDir && permissionMode !== 'chat_only') {
         args.push('--add-dir', workingDir);
       }
@@ -179,12 +221,14 @@ export const CLI_DRIVERS: CliDriverSpec[] = [
     supportsPermissions: true,
     supportsStreamJson: true,
     supportsWorkingDir: true,
+    supportsSessionResume: true,
     loginHint: '如未配置模型认证，请在终端运行 opencode auth',
     description: 'OpenCode 本地编码 Agent CLI，支持 --format json 流与工作区权限控制',
-    buildInvocation: ({ prompt, model, permissionMode, streamJson, extraArgs }) => {
+    buildInvocation: ({ prompt, model, permissionMode, streamJson, extraArgs, sessionId }) => {
       const args = ['run'];
       if (permissionMode === 'workspace_write') args.push('--auto');
       if (streamJson) args.push('--format', 'json');
+      if (sessionId) args.push('--session', sessionId);
       if (model) args.push('-m', model);
       if (extraArgs?.length) args.push(...extraArgs);
       args.push(prompt);
@@ -422,6 +466,8 @@ export function buildCliInvocation(opts: {
   workingDir?: string;
   streamJson?: boolean;
   extraArgs?: string[];
+  sessionId?: string;
+  persistSession?: boolean;
 }): CliInvocationPlan {
   const permissionMode: CliPermissionMode = opts.permissionMode || 'chat_only';
   const driver = getCliDriverSpec(opts.preset);
@@ -433,6 +479,8 @@ export function buildCliInvocation(opts: {
       workingDir: opts.workingDir,
       streamJson: Boolean(opts.streamJson && driver.supportsStreamJson),
       extraArgs: opts.extraArgs,
+      sessionId: opts.sessionId,
+      persistSession: opts.persistSession,
     });
   }
 
@@ -554,6 +602,8 @@ export interface ParsedCliOutput {
   inputTokens: number;
   outputTokens: number;
   sawStructuredJson: boolean;
+  sessionId?: string;
+  traceSteps?: AgentTraceStep[];
 }
 
 function asObj(val: unknown): Record<string, unknown> | null {
@@ -562,9 +612,76 @@ function asObj(val: unknown): Record<string, unknown> | null {
     : null;
 }
 
+function friendlyToolTitle(toolName: string): string {
+  const lower = toolName.toLowerCase();
+  if (/^(read|read_file|view_file|fs_read)$/.test(lower) || lower.includes('read_file')) {
+    return '读取文件';
+  }
+  if (
+    /^(edit|write|edit_file|write_file|multiedit|replace_file_content|fs_write)$/.test(lower) ||
+    lower.includes('write_file') ||
+    lower.includes('edit_file')
+  ) {
+    return '编辑文件';
+  }
+  if (
+    /^(bash|run_command|execute_command|shell|command_execution|terminal)$/.test(lower) ||
+    lower.includes('command')
+  ) {
+    return '执行命令';
+  }
+  if (
+    /^(grep|glob|grep_search|find_by_name|batch_search|list_dir)$/.test(lower) ||
+    lower.includes('search')
+  ) {
+    return '检索代码';
+  }
+  if (/^(websearch|webfetch|search_web|fetch)$/.test(lower) || lower.includes('web')) {
+    return '联网检索';
+  }
+  return toolName;
+}
+
+function summarizeToolInput(input: unknown): string | undefined {
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    return trimmed ? trimmed.slice(0, 180) : undefined;
+  }
+  const obj = asObj(input);
+  if (!obj) return undefined;
+  const candidateKeys = [
+    'file_path',
+    'path',
+    'Path',
+    'TargetFile',
+    'command',
+    'CommandLine',
+    'cmd',
+    'pattern',
+    'Query',
+    'query',
+    'url',
+    'SearchPath',
+  ];
+  for (const key of candidateKeys) {
+    const val = obj[key];
+    if (typeof val === 'string' && val.trim()) {
+      return val.trim().slice(0, 180);
+    }
+  }
+  const keys = Object.keys(obj);
+  if (keys.length === 0) return undefined;
+  try {
+    return JSON.stringify(obj).slice(0, 180);
+  } catch {
+    return undefined;
+  }
+}
+
 export function createCliOutputParser(
   structuredMode: boolean,
   onTextDelta?: (text: string) => void,
+  onTraceStep?: (step: AgentTraceStep) => void,
 ) {
   let lineBuffer = '';
   let streamedText = '';
@@ -575,6 +692,74 @@ export function createCliOutputParser(
   let usageCost = 0;
   let inputTokens = 0;
   let outputTokens = 0;
+  let sessionId: string | undefined;
+
+  const MAX_TRACE_STEPS = 40;
+  const traceSteps: AgentTraceStep[] = [];
+  const stepIndexById = new Map<string, number>();
+  const activeBlocks = new Map<
+    number,
+    {
+      id: string;
+      kind: 'thinking' | 'tool_use';
+      name?: string;
+      rawInput: string;
+      thinkingText: string;
+      lastEmittedThinkingLen: number;
+    }
+  >();
+
+  const captureSessionId = (val: unknown) => {
+    if (sessionId || typeof val !== 'string') return;
+    const trimmed = val.trim();
+    if (trimmed.length >= 4 && trimmed.length <= 160 && !/\s/.test(trimmed)) {
+      sessionId = trimmed;
+    }
+  };
+
+  const upsertStep = (
+    input: Omit<AgentTraceStep, 'startedAt'> & { startedAt?: number },
+    emit = true,
+  ): AgentTraceStep | undefined => {
+    const existingIdx = stepIndexById.get(input.id);
+    if (existingIdx !== undefined) {
+      const prev = traceSteps[existingIdx];
+      const nextStatus = input.status;
+      const computedDuration =
+        input.durationMs !== undefined
+          ? input.durationMs
+          : prev.status === 'running' && nextStatus !== 'running'
+            ? Math.max(1, Date.now() - prev.startedAt)
+            : prev.durationMs;
+      const updated: AgentTraceStep = {
+        ...prev,
+        ...input,
+        detail: input.detail !== undefined ? input.detail : prev.detail,
+        toolName: input.toolName !== undefined ? input.toolName : prev.toolName,
+        startedAt: prev.startedAt,
+        durationMs: computedDuration,
+      };
+      traceSteps[existingIdx] = updated;
+      if (emit) onTraceStep?.({ ...updated });
+      return updated;
+    }
+
+    if (traceSteps.length >= MAX_TRACE_STEPS) return undefined;
+    const created: AgentTraceStep = {
+      id: input.id,
+      kind: input.kind,
+      title: input.title,
+      detail: input.detail,
+      toolName: input.toolName,
+      status: input.status,
+      startedAt: input.startedAt ?? Date.now(),
+      durationMs: input.durationMs,
+    };
+    stepIndexById.set(created.id, traceSteps.length);
+    traceSteps.push(created);
+    if (emit) onTraceStep?.({ ...created });
+    return created;
+  };
 
   const emitDelta = (delta: string) => {
     if (!delta) return;
@@ -585,21 +770,128 @@ export function createCliOutputParser(
 
   const handleJsonRecord = (obj: Record<string, unknown>): boolean => {
     const type = typeof obj.type === 'string' ? obj.type : '';
+    captureSessionId(obj.session_id ?? obj.conversation_id ?? obj.thread_id ?? obj.sessionID);
+    const partObj = asObj(obj.part);
+    if (partObj?.sessionID) {
+      captureSessionId(partObj.sessionID);
+    }
 
     // 1. Claude / Agy stream-json: content_block_delta / stream_event
     if (type === 'stream_event') {
       const ev = asObj(obj.event);
       const delta = ev ? asObj(ev.delta) : null;
-      if (delta && typeof delta.text === 'string') {
-        emitDelta(delta.text);
-        return true;
-      }
-      if (ev && ev.type === 'content_block_start') {
+      const blockIndex = typeof ev?.index === 'number' ? ev.index : -1;
+
+      if (ev?.type === 'content_block_start') {
         const block = asObj(ev.content_block);
+        if (block?.type === 'thinking') {
+          const id = `think-${blockIndex >= 0 ? blockIndex : traceSteps.length}`;
+          const initial = typeof block.thinking === 'string' ? block.thinking : '';
+          activeBlocks.set(blockIndex, {
+            id,
+            kind: 'thinking',
+            rawInput: '',
+            thinkingText: initial,
+            lastEmittedThinkingLen: initial.length,
+          });
+          upsertStep({
+            id,
+            kind: 'thinking',
+            title: '思考分析',
+            detail: initial ? initial.slice(-200) : undefined,
+            status: 'running',
+          });
+          return true;
+        }
         if (block?.type === 'tool_use' && typeof block.name === 'string') {
+          const id =
+            typeof block.id === 'string' && block.id
+              ? block.id
+              : `tool-${blockIndex >= 0 ? blockIndex : traceSteps.length}`;
+          activeBlocks.set(blockIndex, {
+            id,
+            kind: 'tool_use',
+            name: block.name,
+            rawInput: '',
+            thinkingText: '',
+            lastEmittedThinkingLen: 0,
+          });
+          upsertStep({
+            id,
+            kind: 'tool_use',
+            title: friendlyToolTitle(block.name),
+            toolName: block.name,
+            detail: summarizeToolInput(block.input),
+            status: 'running',
+          });
           return true;
         }
       }
+
+      if (ev?.type === 'content_block_delta' || (delta && typeof delta.text === 'string')) {
+        if (delta && typeof delta.text === 'string') {
+          emitDelta(delta.text);
+          return true;
+        }
+        const active = activeBlocks.get(blockIndex);
+        if (active && delta) {
+          if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') {
+            active.thinkingText = (active.thinkingText + delta.thinking).slice(-800);
+            const shouldEmit =
+              active.thinkingText.length - active.lastEmittedThinkingLen >= 60;
+            if (shouldEmit) {
+              active.lastEmittedThinkingLen = active.thinkingText.length;
+              upsertStep({
+                id: active.id,
+                kind: 'thinking',
+                title: '思考分析',
+                detail: active.thinkingText.slice(-200),
+                status: 'running',
+              });
+            }
+          } else if (delta.type === 'input_json_delta' && typeof delta.partial_json === 'string') {
+            if (active.rawInput.length < 600) {
+              active.rawInput += delta.partial_json;
+            }
+          }
+        }
+        return true;
+      }
+
+      if (ev?.type === 'content_block_stop') {
+        const active = activeBlocks.get(blockIndex);
+        if (active) {
+          activeBlocks.delete(blockIndex);
+          if (active.kind === 'thinking') {
+            upsertStep({
+              id: active.id,
+              kind: 'thinking',
+              title: '思考分析',
+              detail: active.thinkingText ? active.thinkingText.slice(-200) : undefined,
+              status: 'done',
+            });
+          } else if (active.kind === 'tool_use' && active.rawInput) {
+            try {
+              const parsedInput = JSON.parse(active.rawInput) as unknown;
+              const detail = summarizeToolInput(parsedInput);
+              if (detail) {
+                upsertStep({
+                  id: active.id,
+                  kind: 'tool_use',
+                  title: friendlyToolTitle(active.name || 'tool'),
+                  toolName: active.name,
+                  detail,
+                  status: 'running',
+                });
+              }
+            } catch {
+              // partial or malformed JSON fragment
+            }
+          }
+        }
+        return true;
+      }
+
       return true;
     }
 
@@ -615,13 +907,65 @@ export function createCliOutputParser(
     if (type === 'assistant') {
       const msg = asObj(obj.message);
       const blocks = Array.isArray(msg?.content) ? msg.content : [];
-      const joined = blocks
-        .map((b) => asObj(b))
-        .filter((b): b is Record<string, unknown> => Boolean(b && b.type === 'text' && typeof b.text === 'string'))
-        .map((b) => String(b.text))
-        .join('');
+      const textParts: string[] = [];
+      blocks.forEach((rawBlock, idx) => {
+        const block = asObj(rawBlock);
+        if (!block) return;
+        if (block.type === 'text' && typeof block.text === 'string') {
+          textParts.push(block.text);
+        } else if (block.type === 'thinking' && typeof block.thinking === 'string') {
+          const id = `think-asst-${idx}`;
+          if (!stepIndexById.has(id) && traceSteps.every((s) => s.kind !== 'thinking')) {
+            upsertStep({
+              id,
+              kind: 'thinking',
+              title: '思考分析',
+              detail: block.thinking.slice(-200),
+              status: 'done',
+            });
+          }
+        } else if (block.type === 'tool_use' && typeof block.name === 'string') {
+          const id =
+            typeof block.id === 'string' && block.id ? block.id : `tool-${block.name}-${idx}`;
+          const existingIdx = stepIndexById.get(id);
+          const existing = existingIdx !== undefined ? traceSteps[existingIdx] : undefined;
+          upsertStep({
+            id,
+            kind: 'tool_use',
+            title: friendlyToolTitle(block.name),
+            toolName: block.name,
+            detail: summarizeToolInput(block.input),
+            status: existing && existing.status !== 'running' ? existing.status : 'running',
+          });
+        }
+      });
+      const joined = textParts.join('');
       if (joined && !sawStreamDelta) {
         finalFallbackText = joined;
+      }
+      return true;
+    }
+
+    // Claude / Agy tool_result frame
+    if (type === 'user') {
+      const msg = asObj(obj.message);
+      const blocks = Array.isArray(msg?.content) ? msg.content : [];
+      for (const rawBlock of blocks) {
+        const block = asObj(rawBlock);
+        if (block?.type === 'tool_result' && typeof block.tool_use_id === 'string') {
+          const idx = stepIndexById.get(block.tool_use_id);
+          if (idx !== undefined) {
+            const prev = traceSteps[idx];
+            upsertStep({
+              id: prev.id,
+              kind: prev.kind,
+              title: prev.title,
+              toolName: prev.toolName,
+              detail: prev.detail,
+              status: block.is_error === true ? 'error' : 'done',
+            });
+          }
+        }
       }
       return true;
     }
@@ -643,10 +987,77 @@ export function createCliOutputParser(
     }
 
     // 2. Codex --json frames
-    if (type === 'item.completed') {
+    if (type === 'thread.started') {
+      captureSessionId(obj.thread_id);
+      return true;
+    }
+    if (type === 'item.started' || type === 'item.updated' || type === 'item.completed') {
       const item = asObj(obj.item);
-      if (item?.type === 'agent_message' && typeof item.text === 'string') {
+      const isCompleted = type === 'item.completed';
+      if (isCompleted && item?.type === 'agent_message' && typeof item.text === 'string') {
         emitDelta(streamedText ? `\n${item.text}` : item.text);
+        return true;
+      }
+      if (item && typeof item.type === 'string' && item.type !== 'agent_message') {
+        const itemId =
+          typeof item.id === 'string' && item.id
+            ? item.id
+            : `codex-${item.type}-${traceSteps.length}`;
+        const status = isCompleted ? 'done' : 'running';
+        if (item.type === 'reasoning') {
+          upsertStep({
+            id: itemId,
+            kind: 'thinking',
+            title: '推理思考',
+            detail: typeof item.text === 'string' ? item.text.slice(0, 200) : undefined,
+            status,
+          });
+        } else if (item.type === 'command_execution') {
+          const exitCode = typeof item.exit_code === 'number' ? item.exit_code : 0;
+          upsertStep({
+            id: itemId,
+            kind: 'tool_use',
+            title: '执行命令',
+            toolName: 'shell',
+            detail: typeof item.command === 'string' ? item.command.slice(0, 180) : undefined,
+            status: isCompleted ? (exitCode !== 0 ? 'error' : 'done') : 'running',
+          });
+        } else if (item.type === 'file_change') {
+          const changes = Array.isArray(item.changes)
+            ? item.changes
+                .map((c) => asObj(c)?.path)
+                .filter((p): p is string => typeof p === 'string')
+                .slice(0, 3)
+                .join(', ')
+            : undefined;
+          upsertStep({
+            id: itemId,
+            kind: 'tool_use',
+            title: '修改文件',
+            toolName: 'file_change',
+            detail: changes || undefined,
+            status,
+          });
+        } else if (item.type === 'mcp_tool_call') {
+          const tName = typeof item.tool === 'string' ? item.tool : 'mcp_tool';
+          upsertStep({
+            id: itemId,
+            kind: 'tool_use',
+            title: friendlyToolTitle(tName),
+            toolName: tName,
+            detail: summarizeToolInput(item.arguments),
+            status: isCompleted ? (item.error ? 'error' : 'done') : 'running',
+          });
+        } else if (item.type === 'web_search') {
+          upsertStep({
+            id: itemId,
+            kind: 'tool_use',
+            title: '联网检索',
+            toolName: 'web_search',
+            detail: typeof item.query === 'string' ? item.query.slice(0, 180) : undefined,
+            status,
+          });
+        }
       }
       return true;
     }
@@ -659,7 +1070,58 @@ export function createCliOutputParser(
       return true;
     }
 
-    // 3. Gemini stream-json message frame
+    // 3. Gemini stream-json frames
+    if (type === 'init') {
+      captureSessionId(obj.session_id);
+      return true;
+    }
+    if (type === 'tool_use') {
+      const tName =
+        typeof obj.tool_name === 'string'
+          ? obj.tool_name
+          : typeof partObj?.tool === 'string'
+            ? partObj.tool
+            : 'tool';
+      const id =
+        typeof obj.tool_id === 'string' && obj.tool_id
+          ? obj.tool_id
+          : typeof partObj?.callID === 'string' && partObj.callID
+            ? partObj.callID
+            : `tool-${traceSteps.length}`;
+      const stateObj = asObj(partObj?.state);
+      const rawStatus = typeof stateObj?.status === 'string' ? stateObj.status : '';
+      const status =
+        rawStatus === 'completed' ? 'done' : rawStatus === 'error' ? 'error' : 'running';
+      upsertStep({
+        id,
+        kind: 'tool_use',
+        title: friendlyToolTitle(tName),
+        toolName: tName,
+        detail: summarizeToolInput(obj.parameters ?? obj.input ?? stateObj?.input),
+        status,
+      });
+      return true;
+    }
+    if (type === 'tool_result') {
+      const id =
+        typeof obj.tool_id === 'string'
+          ? obj.tool_id
+          : typeof obj.id === 'string'
+            ? obj.id
+            : '';
+      if (id && stepIndexById.has(id)) {
+        const prev = traceSteps[stepIndexById.get(id)!];
+        upsertStep({
+          id: prev.id,
+          kind: prev.kind,
+          title: prev.title,
+          toolName: prev.toolName,
+          detail: prev.detail,
+          status: obj.status === 'error' ? 'error' : 'done',
+        });
+      }
+      return true;
+    }
     if (type === 'message' && obj.role === 'assistant' && typeof obj.content === 'string') {
       emitDelta(obj.content);
       return true;
@@ -667,11 +1129,37 @@ export function createCliOutputParser(
 
     // 4. OpenCode JSON frames
     if (type === 'text') {
-      const part = asObj(obj.part);
-      if (part && typeof part.text === 'string') {
-        emitDelta(part.text);
+      if (partObj && typeof partObj.text === 'string') {
+        emitDelta(partObj.text);
         return true;
       }
+    }
+    if (type === 'reasoning' && partObj && typeof partObj.text === 'string') {
+      upsertStep({
+        id: typeof partObj.id === 'string' ? partObj.id : `reason-${traceSteps.length}`,
+        kind: 'thinking',
+        title: '推理思考',
+        detail: partObj.text.slice(-200),
+        status: 'done',
+      });
+      return true;
+    }
+    if (partObj?.type === 'tool' && typeof partObj.tool === 'string') {
+      const stateObj = asObj(partObj.state);
+      const rawStatus = typeof stateObj?.status === 'string' ? stateObj.status : '';
+      const id =
+        typeof partObj.callID === 'string' && partObj.callID
+          ? partObj.callID
+          : `oc-tool-${traceSteps.length}`;
+      upsertStep({
+        id,
+        kind: 'tool_use',
+        title: friendlyToolTitle(partObj.tool),
+        toolName: partObj.tool,
+        detail: summarizeToolInput(stateObj?.input),
+        status: rawStatus === 'completed' ? 'done' : rawStatus === 'error' ? 'error' : 'running',
+      });
+      return true;
     }
 
     // 5. OpenClaw --json / generic single-shot JSON replies
@@ -759,12 +1247,24 @@ export function createCliOutputParser(
           : inputTokens + outputTokens > 0
             ? Number(((inputTokens * 3 + outputTokens * 15) / 1_000_000).toFixed(6))
             : 0;
+      const now = Date.now();
+      for (let i = 0; i < traceSteps.length; i += 1) {
+        if (traceSteps[i].status === 'running') {
+          traceSteps[i] = {
+            ...traceSteps[i],
+            status: 'done',
+            durationMs: traceSteps[i].durationMs ?? Math.max(1, now - traceSteps[i].startedAt),
+          };
+        }
+      }
       return {
         text: chosen,
         usageCost: estimatedCost,
         inputTokens,
         outputTokens,
         sawStructuredJson,
+        sessionId,
+        ...(traceSteps.length > 0 ? { traceSteps } : {}),
       };
     },
   };

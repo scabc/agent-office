@@ -167,6 +167,41 @@ export class Orchestrator {
       return { userMessage, processingPromise: Promise.resolve() };
     }
 
+    // Slash command: /new [@member] -> reset CLI session context for room/agents
+    if (trimmed === '/new' || trimmed.startsWith('/new ')) {
+      const { eligible: roomAgents } = this.getEligibleRoomAgents(input.roomId, allAgents, false);
+      const roomAgentIds = new Set(roomAgents.map((a) => a.id));
+      const targetIds = new Set<string>();
+      for (const ag of mentionedAgents) {
+        if (roomAgentIds.has(ag.id)) targetIds.add(ag.id);
+      }
+      for (const dept of mentionedDepts) {
+        for (const ag of roomAgents.filter((a) => a.department_id === dept.id)) {
+          targetIds.add(ag.id);
+        }
+      }
+      let cleared = 0;
+      if (targetIds.size > 0) {
+        for (const aid of targetIds) {
+          if (this.repo.clearCliSession(input.roomId, aid)) cleared += 1;
+        }
+      } else {
+        cleared = this.repo.clearAllCliSessionsForRoom(input.roomId);
+      }
+      const sysMsg = this.repo.createMessage({
+        room_id: input.roomId,
+        sender_type: 'system',
+        sender_id: 'system',
+        kind: 'text',
+        content:
+          cleared > 0
+            ? `已重置当前房间 CLI 会话上下文（共 ${cleared} 条），下一轮对话将开启全新会话。`
+            : '当前房间暂无活跃的 CLI 续聊会话，下一轮将直接开启新会话。',
+      });
+      this.hub.broadcast({ type: 'message:created', payload: sysMsg });
+      return { userMessage, processingPromise: Promise.resolve() };
+    }
+
     // Check strictly room-scoped online members
     const { eligible: onlineAgents, scopedToMeeting } = this.getEligibleRoomAgents(
       input.roomId,
@@ -851,6 +886,20 @@ export class Orchestrator {
 
             const tempId = `stream-${crypto.randomUUID().slice(0, 8)}`;
             const adapter = getAdapter(freshAgent.adapter_type);
+            const expectedPreset = freshAgent.config.cliPreset || 'custom';
+            const expectedModel = freshAgent.config.model || null;
+            const expectedDir = freshAgent.config.workingDir || null;
+            const storedSession =
+              freshAgent.adapter_type === 'local_cli' && freshAgent.config.cliSessionResume !== false
+                ? this.repo.getCliSession(roomId, freshAgent.id)
+                : undefined;
+            const resumeSessionId =
+              storedSession &&
+              storedSession.cli_preset === expectedPreset &&
+              (storedSession.model ?? null) === expectedModel &&
+              (storedSession.working_dir ?? null) === expectedDir
+                ? storedSession.session_id
+                : undefined;
             const turnAbort = new AbortController();
             const onDiscussionAbort = () => turnAbort.abort();
             discussionAbort?.signal.addEventListener('abort', onDiscussionAbort, { once: true });
@@ -881,6 +930,7 @@ export class Orchestrator {
                 memories,
                 assignedTasks,
                 signal: turnAbort.signal,
+                resumeSessionId,
                 onDelta: (delta) => {
                   this.hub.broadcast({
                     type: 'message:delta',
@@ -890,6 +940,18 @@ export class Orchestrator {
                       agentId: freshAgent.id,
                       discussionId: discussion?.id ?? null,
                       delta,
+                    },
+                  });
+                },
+                onTrace: (step) => {
+                  this.hub.broadcast({
+                    type: 'message:trace',
+                    payload: {
+                      tempId,
+                      roomId,
+                      agentId: freshAgent.id,
+                      discussionId: discussion?.id ?? null,
+                      step,
                     },
                   });
                 },
@@ -932,6 +994,21 @@ export class Orchestrator {
 
             this.hub.broadcast({ type: 'message:stream_done', payload: { tempId } });
 
+            if (freshAgent.adapter_type === 'local_cli' && freshAgent.config.cliSessionResume !== false) {
+              if (turnResult.cliSessionId) {
+                this.repo.upsertCliSession({
+                  roomId,
+                  agentId: freshAgent.id,
+                  cliPreset: expectedPreset,
+                  sessionId: turnResult.cliSessionId,
+                  model: expectedModel,
+                  workingDir: expectedDir,
+                });
+              } else if (turnResult.sessionInvalidated) {
+                this.repo.clearCliSession(roomId, freshAgent.id);
+              }
+            }
+
             if (turnResult.usageCost && turnResult.usageCost > 0) {
               const updatedAgent = this.repo.addAgentQuotaUsed(freshAgent.id, turnResult.usageCost);
               if (updatedAgent) {
@@ -961,6 +1038,14 @@ export class Orchestrator {
                 cost: turnResult.usageCost,
                 ...(memories.length > 0 ? { usedMemoryIds: memories.map((m) => m.id) } : {}),
                 ...(turnResult.taskCard ? { taskCard: turnResult.taskCard } : {}),
+                ...(turnResult.traceSteps && turnResult.traceSteps.length > 0
+                  ? { traceSteps: turnResult.traceSteps }
+                  : {}),
+                ...(turnResult.cliSessionId ? { cliSessionId: turnResult.cliSessionId } : {}),
+                ...(turnResult.cliResumed ? { cliResumed: true } : {}),
+                ...(typeof turnResult.durationMs === 'number'
+                  ? { durationMs: turnResult.durationMs }
+                  : {}),
               },
             });
             this.hub.broadcast({ type: 'message:created', payload: savedMessage });

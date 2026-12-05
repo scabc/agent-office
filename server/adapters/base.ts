@@ -1,6 +1,7 @@
 import type {
   AdapterType,
   AgentTestResult,
+  AgentTraceStep,
   Department,
   MemoryItem,
   Message,
@@ -34,7 +35,9 @@ export interface TurnContext {
   memories?: MemoryItem[];
   assignedTasks?: TaskItem[];
   signal?: AbortSignal;
+  resumeSessionId?: string;
   onDelta?: (delta: string) => void;
+  onTrace?: (step: AgentTraceStep) => void;
 }
 
 export interface TurnResult {
@@ -42,6 +45,11 @@ export interface TurnResult {
   proposedActions: ProposedAction[];
   taskCard?: TaskCardMeta;
   usageCost?: number;
+  traceSteps?: AgentTraceStep[];
+  cliSessionId?: string;
+  cliResumed?: boolean;
+  sessionInvalidated?: boolean;
+  durationMs?: number;
 }
 
 export type HealthCheckResult = AgentTestResult;

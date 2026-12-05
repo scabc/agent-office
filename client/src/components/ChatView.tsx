@@ -21,12 +21,14 @@ import {
   StopIcon,
 } from './icons';
 import { MessageBubble } from './MessageBubble';
+import { MessageTracePanel } from './MessageTracePanel';
 
 const SLASH_COMMANDS = [
   { cmd: '/plan ', title: '/plan <复杂需求>', desc: '由总控调度智能拆解任务并并行派发' },
   { cmd: '/task ', title: '/task <标题> [@成员]', desc: '创建任务板事项并可选直接派单' },
   { cmd: '/meeting ', title: '/meeting <主题> [@成员]', desc: '开启分房玻璃会议室开展专题讨论' },
   { cmd: '/remember ', title: '/remember <规范或决策>', desc: '写入长期团队共享记忆（全员生效）' },
+  { cmd: '/new ', title: '/new [@成员]', desc: '重置本房间本地 CLI 会话上下文，开启全新续聊' },
 ];
 
 type TimelineItem =
@@ -75,8 +77,11 @@ const StandaloneStreams: React.FC<{
                 </span>
                 <span className="text-[11px] text-blue-600">正在输出…</span>
               </div>
-              <div className="rounded-2xl rounded-tl-sm bg-white border border-gray-200/80 px-3.5 py-2.5 text-[13px] text-gray-800 leading-relaxed whitespace-pre-wrap">
-                {sb.text}
+              <div className="rounded-2xl rounded-tl-sm bg-white border border-gray-200/80 px-3.5 py-2.5 text-[13px] text-gray-800 leading-relaxed whitespace-pre-wrap max-w-full">
+                {sb.traceSteps.length > 0 && <MessageTracePanel steps={sb.traceSteps} live />}
+                {sb.text || (
+                  <span className="text-xs text-gray-400">正在调用工具与分析上下文…</span>
+                )}
                 <span className="inline-block w-1.5 h-3.5 bg-indigo-500 ml-1 animate-pulse align-middle" />
               </div>
             </div>

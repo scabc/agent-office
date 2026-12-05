@@ -24,7 +24,7 @@ interface BrandVisual {
   border: string;
 }
 
-const CLI_BRAND_MAP: Record<string, BrandVisual> = {
+export const CLI_BRAND_MAP: Record<string, BrandVisual> = {
   claude: { mono: 'CL', bg: 'bg-amber-50', fg: 'text-amber-800', border: 'border-amber-200/80' },
   codex: { mono: 'CX', bg: 'bg-emerald-50', fg: 'text-emerald-800', border: 'border-emerald-200/80' },
   gemini: { mono: 'GM', bg: 'bg-sky-50', fg: 'text-sky-800', border: 'border-sky-200/80' },
@@ -43,7 +43,7 @@ const CLI_BRAND_MAP: Record<string, BrandVisual> = {
   custom: { mono: '>_', bg: 'bg-indigo-50/70', fg: 'text-indigo-700', border: 'border-indigo-200' },
 };
 
-const TIER_META: Record<ModelTier, { label: string; cls: string }> = {
+export const TIER_META: Record<ModelTier, { label: string; cls: string }> = {
   flagship: { label: '旗舰', cls: 'bg-violet-50 text-violet-700 border-violet-200/80' },
   balanced: { label: '均衡', cls: 'bg-blue-50 text-blue-700 border-blue-200/80' },
   fast: { label: '极速', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200/80' },

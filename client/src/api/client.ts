@@ -12,6 +12,7 @@ import type {
   BrainSource,
   CliModelsResponse,
   CliPermissionMode,
+  CliSessionInfo,
   Department,
   DiscoveredCli,
   LogEntry,
@@ -150,6 +151,20 @@ export const api = {
     request<{ ok: boolean; aborted: boolean }>(`/api/agents/${id}/abort`, { method: 'POST' }),
   resetAgentQuota: (id: string) =>
     request<{ agent: AgentPublic }>(`/api/agents/${id}/reset-quota`, { method: 'POST' }),
+  getAgentSession: (id: string, roomId: string) =>
+    request<{ session: CliSessionInfo | null; supportsSessionResume: boolean }>(
+      `/api/agents/${id}/session?room_id=${encodeURIComponent(roomId)}`,
+    ),
+  resetAgentSession: (id: string, roomId?: string) =>
+    request<{ ok: boolean; cleared: number }>(
+      `/api/agents/${id}/session${roomId ? `?room_id=${encodeURIComponent(roomId)}` : ''}`,
+      { method: 'DELETE' },
+    ),
+  probeAgent: (id: string, liveProbe = false) =>
+    request<AgentTestResult>(`/api/agents/${id}/probe`, {
+      method: 'POST',
+      body: JSON.stringify({ liveProbe }),
+    }),
   seedDemoTeam: () =>
     request<{ agents: AgentPublic[]; seeded: boolean }>('/api/demo/seed-team', { method: 'POST' }),
   seedLocalCliTeam: (body?: {

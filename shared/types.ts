@@ -70,6 +70,7 @@ export interface AgentConfig {
   cliTimeoutSec?: number;
   cliEnv?: Record<string, string>;
   workingDir?: string;
+  cliSessionResume?: boolean;
   // MCP / Webhook adapters
   mcpEndpoint?: string;
   webhookUrl?: string;
@@ -96,6 +97,7 @@ export interface AgentPublic {
     cliPermissionMode?: CliPermissionMode;
     cliTimeoutSec?: number;
     workingDir?: string;
+    cliSessionResume?: boolean;
     cliEnvKeys?: string[];
     hasApiKey: boolean;
     apiKeyPreview?: string;
@@ -156,6 +158,31 @@ export interface AttachmentRef {
   textPreview?: string;
 }
 
+export type TraceStepKind = 'thinking' | 'tool_use' | 'tool_result' | 'status';
+export type TraceStepStatus = 'running' | 'done' | 'error';
+
+export interface AgentTraceStep {
+  id: string;
+  kind: TraceStepKind;
+  title: string;
+  detail?: string;
+  toolName?: string;
+  status: TraceStepStatus;
+  startedAt: number;
+  durationMs?: number;
+}
+
+export interface CliSessionInfo {
+  room_id: string;
+  agent_id: string;
+  cli_preset: string;
+  session_id: string;
+  model?: string | null;
+  working_dir?: string | null;
+  turn_count: number;
+  updated_at: string;
+}
+
 export interface MessageMetadata {
   taskCard?: TaskCardMeta;
   approvalCard?: ApprovalCardMeta;
@@ -168,6 +195,10 @@ export interface MessageMetadata {
   cost?: number;
   adapterType?: AdapterType;
   usedMemoryIds?: string[];
+  traceSteps?: AgentTraceStep[];
+  cliSessionId?: string;
+  cliResumed?: boolean;
+  durationMs?: number;
 }
 
 export type TaskStatus = 'todo' | 'in_progress' | 'review' | 'done';
@@ -255,6 +286,7 @@ export interface DiscoveredCli {
   supportsPermissions?: boolean;
   supportsStreamJson?: boolean;
   supportsWorkingDir?: boolean;
+  supportsSessionResume?: boolean;
   loginHint?: string;
   description: string;
   models?: string[];
@@ -413,6 +445,7 @@ export type WSEvent =
   | { type: 'message:created'; payload: Message }
   | { type: 'message:updated'; payload: Message }
   | { type: 'message:delta'; payload: { tempId: string; roomId: string; agentId: string; discussionId: string | null; delta: string } }
+  | { type: 'message:trace'; payload: { tempId: string; roomId: string; agentId: string; discussionId: string | null; step: AgentTraceStep } }
   | { type: 'message:stream_done'; payload: { tempId: string } }
   | { type: 'discussion:created'; payload: Discussion }
   | { type: 'discussion:updated'; payload: Discussion }

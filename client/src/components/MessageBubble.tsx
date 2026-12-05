@@ -1,6 +1,4 @@
 import React, { useState } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import type { AgentPublic, Department, Message } from '@shared/types';
 import { api } from '../api/client';
 import { useOfficeStore } from '../store/useOfficeStore';
@@ -16,6 +14,8 @@ import {
   RetryIcon,
   TaskBoardIcon,
 } from './icons';
+import { MarkdownContent } from './MarkdownContent';
+import { MessageTracePanel } from './MessageTracePanel';
 import { TaskCard } from './TaskCard';
 
 interface MessageBubbleProps {
@@ -318,9 +318,14 @@ export const MessageBubble: React.FC<MessageBubbleProps> = React.memo(({
           <TaskCard meta={message.metadata.taskCard} />
         ) : (
           <div className="inline-block rounded-2xl rounded-tl-sm bg-white border border-gray-200/80 px-3.5 py-2.5 text-[13px] text-gray-800 leading-relaxed shadow-2xs max-w-full">
-            <div className="prose prose-sm max-w-none prose-p:my-1 prose-ul:my-1 prose-ol:my-1 prose-li:my-0.5 prose-pre:bg-gray-900 prose-pre:text-gray-100 prose-pre:rounded-xl prose-code:text-indigo-700">
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>
-            </div>
+            <MessageTracePanel
+              steps={message.metadata?.traceSteps}
+              cliResumed={message.metadata?.cliResumed}
+              cliSessionId={message.metadata?.cliSessionId}
+              durationMs={message.metadata?.durationMs}
+              compact={compact}
+            />
+            <MarkdownContent content={message.content} />
             {isErrorReply && (
               <div className="mt-2 pt-2 border-t border-rose-100 flex items-center justify-end">
                 <button

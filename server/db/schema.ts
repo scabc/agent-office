@@ -4,7 +4,7 @@ import { plainRow, plainRows } from './client.ts';
 import type { SecretsStore } from './secrets.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
 
-export const CURRENT_SCHEMA_VERSION = 4;
+export const CURRENT_SCHEMA_VERSION = 5;
 
 function ensureColumn(db: DatabaseSync, table: string, column: string, ddlType: string): void {
   const cols = plainRows<{ name: string }>(db.prepare(`PRAGMA table_info(${table})`).all());
@@ -150,6 +150,19 @@ export function initSchemaAndSeed(db: DatabaseSync, secrets?: SecretsStore): voi
     CREATE INDEX IF NOT EXISTS idx_approvals_status ON approval_requests(status, agent_id);
     CREATE INDEX IF NOT EXISTS idx_tasks_room_status ON tasks(room_id, status);
     CREATE INDEX IF NOT EXISTS idx_memories_scope_pinned ON memories(scope, pinned);
+
+    CREATE TABLE IF NOT EXISTS cli_sessions (
+      room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+      agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+      cli_preset TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      model TEXT,
+      working_dir TEXT,
+      turn_count INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (room_id, agent_id)
+    );
   `);
 
   // Idempotent column migrations for existing v3 databases
@@ -167,6 +180,7 @@ export function initSchemaAndSeed(db: DatabaseSync, secrets?: SecretsStore): voi
   upsertVersion.run(2, 'settings_and_secrets_separation', now);
   upsertVersion.run(3, 'memories_tasks_rooms_and_brain', now);
   upsertVersion.run(4, 'durable_runs_and_auditable_memory', now);
+  upsertVersion.run(5, 'cli_session_persistence', now);
 
   // Seed default rooms and departments if empty
   const countRow = plainRow<{ cnt: number }>(

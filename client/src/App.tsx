@@ -208,13 +208,14 @@ export const App: React.FC = () => {
             </Suspense>
           </div>
         )}
+
+        {hasSelectedAgent && (
+          <Suspense fallback={null}>
+            <LazyAgentInspectorDrawer />
+          </Suspense>
+        )}
       </main>
 
-      {hasSelectedAgent && (
-        <Suspense fallback={null}>
-          <LazyAgentInspectorDrawer />
-        </Suspense>
-      )}
       {showSettings && (
         <Suspense fallback={null}>
           <LazySettingsModal />

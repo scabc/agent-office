@@ -198,6 +198,7 @@ export function discoverLocalClisSync(
       supportsPermissions: driver.supportsPermissions,
       supportsStreamJson: driver.supportsStreamJson,
       supportsWorkingDir: driver.supportsWorkingDir,
+      supportsSessionResume: Boolean(driver.supportsSessionResume),
       loginHint: driver.loginHint,
       description: driver.description,
       ...(driver.id === 'ollama' ? { models: [] } : {}),

@@ -199,6 +199,7 @@ export const AssetsZoneView: React.FC = () => {
   const [cliPermissionMode, setCliPermissionMode] = useState<CliPermissionMode>('chat_only');
   const [workingDir, setWorkingDir] = useState('');
   const [cliTimeoutSec, setCliTimeoutSec] = useState('90');
+  const [cliSessionResume, setCliSessionResume] = useState(true);
   const [cliEnvText, setCliEnvText] = useState('');
   const [cliEnvDirty, setCliEnvDirty] = useState(false);
   const [rawPasteCmd, setRawPasteCmd] = useState('');
@@ -321,6 +322,7 @@ export const AssetsZoneView: React.FC = () => {
       setCliPermissionMode(editingAgent.config_summary.cliPermissionMode || 'chat_only');
       setWorkingDir(editingAgent.config_summary.workingDir || '');
       setCliTimeoutSec(String(editingAgent.config_summary.cliTimeoutSec || 90));
+      setCliSessionResume(editingAgent.config_summary.cliSessionResume !== false);
       setCliEnvText('');
       setCliEnvDirty(false);
       setRawPasteCmd('');
@@ -365,6 +367,7 @@ export const AssetsZoneView: React.FC = () => {
         cliInputMode: cliPreset === 'custom' ? cliInputMode : undefined,
         cliPermissionMode,
         workingDir: workingDir.trim() || undefined,
+        cliSessionResume,
         cliTimeoutSec:
           Number.isFinite(parsedTimeout) && parsedTimeout >= 15
             ? Math.min(600, Math.round(parsedTimeout))
@@ -1120,6 +1123,19 @@ export const AssetsZoneView: React.FC = () => {
                             />
                           </div>
                         </div>
+                        {activeCliInfo?.supportsSessionResume && (
+                          <label className="flex items-center gap-2 text-[11px] text-gray-700 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={cliSessionResume}
+                              onChange={(e) => setCliSessionResume(e.target.checked)}
+                              className="rounded border-gray-300 text-indigo-600"
+                            />
+                            <span>
+                              开启原生会话续聊（Claude / Codex / Gemini / Agy / OpenCode 自动复用 Session，可用 <code className="font-mono bg-white px-1 rounded">/new</code> 重置）
+                            </span>
+                          </label>
+                        )}
                         <div>
                           <div className="flex items-center justify-between gap-2 mb-1">
                             <label className="text-[11px] font-medium text-gray-600">

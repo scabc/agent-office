@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type {
   AgentPublic,
+  AgentTraceStep,
   ApprovalRequest,
   AuthStatus,
   Department,
@@ -64,6 +65,7 @@ export interface StreamingBuffer {
   agentId: string;
   discussionId: string | null;
   text: string;
+  traceSteps: AgentTraceStep[];
 }
 
 interface OfficeState {
@@ -526,6 +528,31 @@ export const useOfficeStore = create<OfficeState>((set, get) => ({
                 agentId: ev.payload.agentId,
                 discussionId: ev.payload.discussionId,
                 text: (prev?.text || '') + ev.payload.delta,
+                traceSteps: prev?.traceSteps || [],
+              },
+            },
+          };
+        });
+        break;
+      case 'message:trace':
+        set((s) => {
+          const prev = s.streamingBuffers[ev.payload.tempId];
+          const prevSteps = prev?.traceSteps || [];
+          const idx = prevSteps.findIndex((st) => st.id === ev.payload.step.id);
+          const nextSteps =
+            idx >= 0
+              ? prevSteps.map((st, i) => (i === idx ? ev.payload.step : st))
+              : [...prevSteps, ev.payload.step];
+          return {
+            streamingBuffers: {
+              ...s.streamingBuffers,
+              [ev.payload.tempId]: {
+                tempId: ev.payload.tempId,
+                roomId: ev.payload.roomId,
+                agentId: ev.payload.agentId,
+                discussionId: ev.payload.discussionId,
+                text: prev?.text || '',
+                traceSteps: nextSteps,
               },
             },
           };

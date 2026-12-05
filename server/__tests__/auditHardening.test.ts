@@ -635,7 +635,7 @@ describe('Codex audit security & architecture hardening', () => {
       body: JSON.stringify({ filename: backup.filename }),
     });
     expect(restoreRes.status).toBe(200);
-    expect(app.repo.getSchemaVersion()).toBe(4);
+    expect(app.repo.getSchemaVersion()).toBe(5);
     expect(app.repo.getTask(task.id)?.status).toBe('review');
   });
 });

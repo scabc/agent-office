@@ -1,21 +1,37 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
+import type {
+  AgentTestResult,
+  CliModelOption,
+  CliPermissionMode,
+  CliPresetId,
+  CliSessionInfo,
+} from '@shared/types';
 import { api } from '../api/client';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { AvatarBadge } from './AvatarBadge';
+import { CLI_BRAND_MAP, TIER_META } from './StudioCliModelPicker';
 import {
   ApprovalsIcon,
   ArrowRightIcon,
+  CheckIcon,
+  ChevronDownIcon,
   CloseIcon,
   CpuIcon,
+  EditIcon,
+  HistoryIcon,
   MentionIcon,
   PowerIcon,
+  RefreshIcon,
   RetryIcon,
+  SearchIcon,
   SparkleIcon,
+  SpinnerIcon,
   StopIcon,
   StudioAddIcon,
   TerminalIcon,
   TrashIcon,
+  WarningIcon,
 } from './icons';
 
 const STATUS_TEXT: Record<string, string> = {
@@ -26,12 +42,20 @@ const STATUS_TEXT: Record<string, string> = {
   offline: '离线 · 工位已空置',
 };
 
+const PERMISSION_LABELS: { id: CliPermissionMode; label: string }[] = [
+  { id: 'chat_only', label: '只读群聊' },
+  { id: 'read_repo', label: '只读仓库' },
+  { id: 'workspace_write', label: '工作区写' },
+];
+
 export const AgentInspectorDrawer: React.FC = () => {
   const {
     agents,
     departments,
     approvals,
     selectedAgentId,
+    activeRoomId,
+    discoveredClis,
     selectAgent,
     appendMentionToComposer,
     openApprovalInGovernance,
@@ -43,6 +67,8 @@ export const AgentInspectorDrawer: React.FC = () => {
       departments: s.departments,
       approvals: s.approvals,
       selectedAgentId: s.selectedAgentId,
+      activeRoomId: s.activeRoomId,
+      discoveredClis: s.discoveredClis,
       selectAgent: s.selectAgent,
       appendMentionToComposer: s.appendMentionToComposer,
       openApprovalInGovernance: s.openApprovalInGovernance,
@@ -52,8 +78,99 @@ export const AgentInspectorDrawer: React.FC = () => {
   );
 
   const [busy, setBusy] = useState(false);
+  const [models, setModels] = useState<CliModelOption[]>([]);
+  const [modelsSource, setModelsSource] = useState<'live' | 'catalog'>('catalog');
+  const [modelsAuthWarning, setModelsAuthWarning] = useState<string | null>(null);
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [modelQuery, setModelQuery] = useState('');
+  const [manualModel, setManualModel] = useState('');
+
+  const [sessionInfo, setSessionInfo] = useState<CliSessionInfo | null>(null);
+  const [supportsSessionResume, setSupportsSessionResume] = useState(false);
+  const [resettingSession, setResettingSession] = useState(false);
+
+  const [editingDir, setEditingDir] = useState(false);
+  const [dirInput, setDirInput] = useState('');
+  const [editingApiModel, setEditingApiModel] = useState(false);
+  const [apiModelInput, setApiModelInput] = useState('');
+
+  const [probing, setProbing] = useState<'fast' | 'live' | null>(null);
+  const [probeResult, setProbeResult] = useState<AgentTestResult | null>(null);
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
   const agent = agents.find((a) => a.id === selectedAgentId);
+
+  const flashSaved = (msg = '已热切换') => {
+    setSavedNotice(msg);
+    setTimeout(() => setSavedNotice(null), 1600);
+  };
+
+  const loadModels = useCallback(async (preset: string, refresh = false) => {
+    if (!preset || preset === 'custom') {
+      setModels([]);
+      setModelsAuthWarning(null);
+      setModelsSource('catalog');
+      return;
+    }
+    setLoadingModels(true);
+    try {
+      const resp = await api.listCliModels(preset, refresh);
+      setModels(resp.models || []);
+      setModelsSource(resp.source || 'catalog');
+      setModelsAuthWarning(resp.authWarning || null);
+    } catch {
+      setModels([]);
+    } finally {
+      setLoadingModels(false);
+    }
+  }, []);
+
+  const loadSession = useCallback(async (agentId: string, roomId: string) => {
+    try {
+      const resp = await api.getAgentSession(agentId, roomId);
+      setSessionInfo(resp.session);
+      setSupportsSessionResume(Boolean(resp.supportsSessionResume));
+    } catch {
+      setSessionInfo(null);
+      setSupportsSessionResume(false);
+    }
+  }, []);
+
+  const currentPreset = agent?.config_summary.cliPreset || 'custom';
+
+  useEffect(() => {
+    if (!agent) return;
+    setProbeResult(null);
+    setModelMenuOpen(false);
+    setModelQuery('');
+    setManualModel(agent.config_summary.model || '');
+    setDirInput(agent.config_summary.workingDir || '');
+    setEditingDir(false);
+    setApiModelInput(agent.config_summary.model || '');
+    setEditingApiModel(false);
+
+    if (agent.adapter_type === 'local_cli') {
+      void loadModels(currentPreset, false);
+      void loadSession(agent.id, activeRoomId);
+    } else {
+      setModels([]);
+      setSessionInfo(null);
+      setSupportsSessionResume(false);
+    }
+  }, [agent?.id, agent?.adapter_type, currentPreset, activeRoomId, loadModels, loadSession]);
+
+  const filteredModels = useMemo(() => {
+    const q = modelQuery.trim().toLowerCase();
+    if (!q) return models;
+    return models.filter(
+      (m) =>
+        m.id.toLowerCase().includes(q) ||
+        m.label.toLowerCase().includes(q) ||
+        (m.provider && m.provider.toLowerCase().includes(q)),
+    );
+  }, [models, modelQuery]);
+
   if (!agent) return null;
 
   const dept = departments.find((d) => d.id === agent.department_id);
@@ -64,6 +181,84 @@ export const AgentInspectorDrawer: React.FC = () => {
     0,
     Math.min(100, ((agent.quota_limit - agent.quota_used) / Math.max(agent.quota_limit, 0.01)) * 100),
   );
+
+  const activeDriver = discoveredClis.find((c) => c.id === currentPreset);
+  const brand = CLI_BRAND_MAP[currentPreset] || CLI_BRAND_MAP.custom;
+  const selectableClis = discoveredClis.filter((c) => c.installed || c.id === currentPreset);
+
+  const patchConfig = async (
+    patch: Partial<{
+      cliPreset: CliPresetId;
+      cliCommand: string;
+      model: string;
+      cliPermissionMode: CliPermissionMode;
+      workingDir: string;
+      cliSessionResume: boolean;
+    }>,
+    notice = '已热切换',
+  ) => {
+    setBusy(true);
+    try {
+      await api.updateAgent(agent.id, { config: patch });
+      flashSaved(notice);
+      if (agent.adapter_type === 'local_cli') {
+        void loadSession(agent.id, activeRoomId);
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSwitchPreset = async (nextPreset: CliPresetId) => {
+    const driver = discoveredClis.find((c) => c.id === nextPreset);
+    await patchConfig(
+      {
+        cliPreset: nextPreset,
+        cliCommand:
+          nextPreset === 'custom'
+            ? agent.config_summary.cliCommand || ''
+            : driver?.command || nextPreset,
+        model: '',
+      },
+      'CLI 已切换',
+    );
+    setModelMenuOpen(false);
+    setManualModel('');
+  };
+
+  const handleSelectModel = async (nextModelId: string) => {
+    await patchConfig({ model: nextModelId }, nextModelId ? '模型已切换' : '已切为默认模型');
+    setManualModel(nextModelId);
+    setModelMenuOpen(false);
+  };
+
+  const handleResetSession = async () => {
+    setResettingSession(true);
+    try {
+      await api.resetAgentSession(agent.id, activeRoomId);
+      setSessionInfo(null);
+      flashSaved('会话已重置');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setResettingSession(false);
+    }
+  };
+
+  const handleProbe = async (liveProbe: boolean) => {
+    setProbing(liveProbe ? 'live' : 'fast');
+    setProbeResult(null);
+    try {
+      const res = await api.probeAgent(agent.id, liveProbe);
+      setProbeResult(res);
+    } catch (err) {
+      setProbeResult({ ok: false, message: (err as Error).message });
+    } finally {
+      setProbing(null);
+    }
+  };
 
   const handleResetQuota = async () => {
     setBusy(true);
@@ -111,17 +306,28 @@ export const AgentInspectorDrawer: React.FC = () => {
     }
   };
 
+  const supportsPerms = activeDriver ? activeDriver.supportsPermissions !== false : currentPreset !== 'custom';
+  const sessionResumeEnabled = agent.config_summary.cliSessionResume !== false;
+
   return (
-    <div className="ao-surface-drawer ao-enter-drawer fixed right-3 bottom-3 top-[68px] w-80 z-40 flex flex-col overflow-hidden">
+    <aside className="ao-surface-drawer ao-enter-drawer fixed right-3 bottom-3 top-[68px] z-40 lg:static lg:z-auto lg:my-3 lg:mr-3 w-[356px] max-w-[calc(100vw-24px)] shrink-0 flex flex-col overflow-hidden">
       <div className="px-4 py-3 border-b border-[var(--ao-border-subtle)] flex items-center justify-between">
-        <span className="text-[11px] font-semibold text-gray-500 uppercase tracking-[0.04em]">
-          实时工位监视
-        </span>
+        <div className="flex items-center gap-2">
+          <span className="text-[11px] font-semibold text-gray-500 uppercase tracking-[0.04em]">
+            实时工位监视
+          </span>
+          {savedNotice && (
+            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200/80 text-[10px] font-medium">
+              <CheckIcon size={10} />
+              {savedNotice}
+            </span>
+          )}
+        </div>
         <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={() => openAgentStudio('edit', agent.id)}
-            title="在 Agent Studio 中编辑配置"
+            title="在 Agent Studio 中编辑完整配置"
             className="h-7 px-2 inline-flex items-center gap-1 rounded-[8px] text-[11px] font-medium text-indigo-700 bg-indigo-50 hover:bg-indigo-100 transition-colors cursor-pointer"
           >
             <StudioAddIcon size={12} />
@@ -137,12 +343,13 @@ export const AgentInspectorDrawer: React.FC = () => {
         </div>
       </div>
 
-      <div className="p-4 space-y-4 overflow-y-auto flex-1">
+      <div className="p-4 space-y-3.5 overflow-y-auto flex-1">
+        {/* Identity Header */}
         <div className="flex items-center gap-3">
           <AvatarBadge name={agent.name} color={agent.color} status={agent.status} size="lg" />
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <h3 className="text-sm font-semibold text-gray-900 truncate">{agent.name}</h3>
-            <div className="flex items-center gap-1.5 mt-0.5">
+            <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
               {dept && (
                 <span
                   className="text-[11px] px-1.5 py-0.5 rounded-md font-medium"
@@ -152,50 +359,404 @@ export const AgentInspectorDrawer: React.FC = () => {
                 </span>
               )}
               <span className="text-[11px] text-gray-500">工位 #{agent.desk_slot + 1}</span>
+              <span className="text-[11px] text-gray-600 font-medium">{STATUS_TEXT[agent.status]}</span>
             </div>
           </div>
         </div>
 
-        <div className="ao-kpi-tile p-3 space-y-2 text-xs">
+        {/* Interactive Kernel Hot-Switch Panel */}
+        <div className="ao-kpi-tile p-3 space-y-2.5 text-xs">
           <div className="flex items-center justify-between">
-            <span className="text-gray-500">当前位置与状态</span>
-            <span className="font-medium text-gray-900">{STATUS_TEXT[agent.status]}</span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-gray-500">接入适配器</span>
-            <span className="inline-flex items-center gap-1 font-medium text-gray-800">
+            <span className="font-semibold text-gray-700 flex items-center gap-1.5">
               {agent.adapter_type === 'local_cli' ? (
-                <TerminalIcon size={12} />
+                <TerminalIcon size={13} className="text-indigo-600" />
               ) : agent.adapter_type === 'mock' ? (
-                <SparkleIcon size={12} />
+                <SparkleIcon size={13} className="text-amber-500" />
               ) : (
-                <CpuIcon size={12} />
+                <CpuIcon size={13} className="text-indigo-600" />
               )}
+              <span>内核与运行热切换</span>
+            </span>
+            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-black/[0.04] text-gray-500">
               {agent.adapter_type}
             </span>
           </div>
-          {agent.config_summary.model && (
-            <div className="flex items-center justify-between">
-              <span className="text-gray-500">模型</span>
-              <span className="font-mono text-[11px] text-gray-800 truncate max-w-[150px]">
-                {agent.config_summary.model}
-              </span>
-            </div>
+
+          {agent.adapter_type === 'local_cli' ? (
+            <>
+              {/* CLI Preset Selector */}
+              <div className="flex items-center gap-2">
+                <span
+                  className={`w-6 h-6 rounded-lg border text-[10px] font-bold inline-flex items-center justify-center shrink-0 ${brand.bg} ${brand.fg} ${brand.border}`}
+                >
+                  {brand.mono}
+                </span>
+                <select
+                  aria-label="切换本地 CLI 预设"
+                  disabled={busy}
+                  value={currentPreset}
+                  onChange={(e) => void handleSwitchPreset(e.target.value as CliPresetId)}
+                  className="flex-1 min-w-0 h-7 px-2 rounded-lg border border-[var(--ao-border-edge)] bg-white text-[11px] font-medium text-gray-800 cursor-pointer"
+                >
+                  {selectableClis.map((c) => {
+                    const shortVer = c.version ? c.version.split(/\s+/)[0] : '';
+                    return (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                        {shortVer ? ` · ${shortVer}` : ''}
+                      </option>
+                    );
+                  })}
+                  <option value="custom">自定义 CLI 命令</option>
+                </select>
+              </div>
+
+              {/* Live Model Hot-Switch */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-[11px] text-gray-500">运行模型</span>
+                  <div className="flex items-center gap-1">
+                    {currentPreset !== 'custom' && (
+                      <button
+                        type="button"
+                        disabled={loadingModels}
+                        onClick={() => void loadModels(currentPreset, true)}
+                        title="刷新实时模型列表"
+                        className="p-1 rounded-md text-gray-400 hover:text-gray-800 hover:bg-black/[0.04] cursor-pointer"
+                      >
+                        <RefreshIcon size={11} className={loadingModels ? 'animate-spin' : ''} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setModelMenuOpen((v) => !v)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white border border-[var(--ao-border-edge)] hover:border-indigo-300 text-[11px] font-medium text-gray-800 max-w-[195px] cursor-pointer"
+                    >
+                      <span className="truncate font-mono">
+                        {agent.config_summary.model || '跟随 CLI 默认'}
+                      </span>
+                      <ChevronDownIcon size={11} className="shrink-0 text-gray-400" />
+                    </button>
+                  </div>
+                </div>
+
+                {modelMenuOpen && (
+                  <div className="rounded-xl border border-indigo-200/80 bg-white p-2 space-y-1.5 shadow-sm">
+                    <div className="flex items-center justify-between text-[10px] text-gray-500 px-0.5">
+                      <span>
+                        {modelsSource === 'live'
+                          ? `实时探测 · ${models.length} 个`
+                          : models.length > 0
+                            ? `内置推荐 · ${models.length} 个`
+                            : '手动指定模型 ID'}
+                      </span>
+                      {loadingModels && <SpinnerIcon size={11} className="text-indigo-600" />}
+                    </div>
+
+                    {modelsAuthWarning && (
+                      <div className="px-2 py-1 rounded-lg bg-amber-50 border border-amber-200 text-[10px] text-amber-800 flex items-start gap-1">
+                        <WarningIcon size={11} className="shrink-0 mt-0.5" />
+                        <span>{modelsAuthWarning}</span>
+                      </div>
+                    )}
+
+                    {models.length > 0 && (
+                      <div className="relative">
+                        <SearchIcon size={11} className="absolute left-2 top-1/2 -translate-y-1/2 text-gray-400" />
+                        <input
+                          type="text"
+                          value={modelQuery}
+                          onChange={(e) => setModelQuery(e.target.value)}
+                          placeholder="搜索模型名或厂商..."
+                          className="w-full h-6.5 pl-6 pr-2 text-[11px] rounded-lg border border-gray-200 bg-gray-50/70 focus:bg-white focus:outline-none focus:border-indigo-400"
+                        />
+                      </div>
+                    )}
+
+                    <div className="max-h-40 overflow-y-auto space-y-1 pr-0.5">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleSelectModel('')}
+                        className={`w-full px-2 py-1 rounded-lg text-left text-[11px] flex items-center justify-between cursor-pointer ${
+                          !agent.config_summary.model
+                            ? 'bg-indigo-50 text-indigo-800 font-medium'
+                            : 'hover:bg-gray-50 text-gray-700'
+                        }`}
+                      >
+                        <span>跟随 CLI 默认模型</span>
+                        {!agent.config_summary.model && <CheckIcon size={11} className="text-indigo-600" />}
+                      </button>
+                      {filteredModels.map((opt) => {
+                        const active = agent.config_summary.model === opt.id;
+                        const tier = opt.tier ? TIER_META[opt.tier] : null;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleSelectModel(opt.id)}
+                            className={`w-full px-2 py-1 rounded-lg text-left text-[11px] flex items-center justify-between gap-1.5 cursor-pointer ${
+                              active ? 'bg-indigo-50 text-indigo-900 font-medium' : 'hover:bg-gray-50 text-gray-800'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate">{opt.label}</div>
+                              {opt.label !== opt.id && (
+                                <div className="truncate font-mono text-[9.5px] text-gray-400">{opt.id}</div>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {tier && (
+                                <span className={`text-[9.5px] px-1 py-0.2 rounded border ${tier.cls}`}>
+                                  {tier.label}
+                                </span>
+                              )}
+                              {active && <CheckIcon size={11} className="text-indigo-600" />}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex items-center gap-1 pt-1 border-t border-gray-100">
+                      <input
+                        type="text"
+                        value={manualModel}
+                        onChange={(e) => setManualModel(e.target.value)}
+                        placeholder="或手动输入模型 ID..."
+                        className="flex-1 min-w-0 h-6.5 px-2 text-[11px] font-mono rounded-lg border border-gray-200 bg-white"
+                      />
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleSelectModel(manualModel.trim())}
+                        className="h-6.5 px-2 rounded-lg bg-gray-900 text-white text-[10.5px] font-medium hover:bg-gray-800 cursor-pointer shrink-0"
+                      >
+                        应用
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Permission Tier Segmented Toggle */}
+              {supportsPerms && (
+                <div className="space-y-1">
+                  <span className="text-[11px] text-gray-500">权限档位</span>
+                  <div className="ao-segmented !grid grid-cols-3 w-full">
+                    {PERMISSION_LABELS.map((opt) => {
+                      const active = (agent.config_summary.cliPermissionMode || 'chat_only') === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={busy}
+                          data-active={active}
+                          onClick={() => void patchConfig({ cliPermissionMode: opt.id }, '权限已更新')}
+                          className="ao-segmented-item !px-1 !text-[10.5px] w-full"
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Working Directory */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-gray-500">工作目录</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDirInput(agent.config_summary.workingDir || '');
+                      setEditingDir((v) => !v);
+                    }}
+                    className="inline-flex items-center gap-0.5 text-[10.5px] text-indigo-600 hover:text-indigo-800 cursor-pointer"
+                  >
+                    <EditIcon size={10} />
+                    <span>{editingDir ? '收起' : '修改'}</span>
+                  </button>
+                </div>
+                {editingDir ? (
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="text"
+                      value={dirInput}
+                      onChange={(e) => setDirInput(e.target.value)}
+                      placeholder="/Users/chenlong/project（留空用默认）"
+                      className="flex-1 min-w-0 h-7 px-2 text-[11px] font-mono rounded-lg border border-gray-200 bg-white"
+                    />
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={async () => {
+                        await patchConfig({ workingDir: dirInput.trim() }, '工作目录已更新');
+                        setEditingDir(false);
+                      }}
+                      className="h-7 px-2 rounded-lg bg-gray-900 text-white text-[10.5px] font-medium cursor-pointer shrink-0"
+                    >
+                      保存
+                    </button>
+                  </div>
+                ) : (
+                  <div className="font-mono text-[10.5px] text-gray-700 truncate bg-white/75 border border-[var(--ao-border-subtle)] rounded-lg px-2 py-1">
+                    {agent.config_summary.workingDir || '默认工作区'}
+                  </div>
+                )}
+              </div>
+
+              {/* Native Session Resume Status & Reset */}
+              {supportsSessionResume && (
+                <div className="pt-1.5 border-t border-[var(--ao-border-subtle)] space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-gray-700 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        disabled={busy}
+                        checked={sessionResumeEnabled}
+                        onChange={(e) =>
+                          void patchConfig(
+                            { cliSessionResume: e.target.checked },
+                            e.target.checked ? '已启用续聊' : '已关闭续聊',
+                          )
+                        }
+                        className="rounded border-gray-300 text-indigo-600"
+                      />
+                      <HistoryIcon size={11} className="text-indigo-600" />
+                      <span>自动续聊 (Session)</span>
+                    </label>
+                    {sessionInfo && (
+                      <button
+                        type="button"
+                        disabled={resettingSession}
+                        onClick={() => void handleResetSession()}
+                        className="px-2 py-0.5 rounded-md bg-white border border-gray-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-[10px] font-medium text-gray-600 cursor-pointer"
+                      >
+                        {resettingSession ? '重置中…' : '重置会话'}
+                      </button>
+                    )}
+                  </div>
+                  <div className="text-[10.5px] text-gray-500 font-mono truncate">
+                    {!sessionResumeEnabled
+                      ? '当前关闭：每轮均独立无状态启动'
+                      : sessionInfo
+                        ? `已连接 · 第 ${sessionInfo.turn_count} 轮 · #${sessionInfo.session_id.slice(0, 8)}`
+                        : '待建立：下次发言将自动绑定房间会话'}
+                  </div>
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              {(agent.adapter_type === 'openai_compat' ||
+                agent.adapter_type === 'anthropic' ||
+                agent.adapter_type === 'gemini') && (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-gray-500">模型</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setApiModelInput(agent.config_summary.model || '');
+                        setEditingApiModel((v) => !v);
+                      }}
+                      className="inline-flex items-center gap-0.5 text-[10.5px] text-indigo-600 cursor-pointer"
+                    >
+                      <EditIcon size={10} />
+                      <span>{editingApiModel ? '收起' : '热切换'}</span>
+                    </button>
+                  </div>
+                  {editingApiModel ? (
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="text"
+                        value={apiModelInput}
+                        onChange={(e) => setApiModelInput(e.target.value)}
+                        className="flex-1 min-w-0 h-7 px-2 text-[11px] font-mono rounded-lg border border-gray-200 bg-white"
+                      />
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={async () => {
+                          await patchConfig({ model: apiModelInput.trim() }, '模型已切换');
+                          setEditingApiModel(false);
+                        }}
+                        className="h-7 px-2 rounded-lg bg-gray-900 text-white text-[10.5px] font-medium cursor-pointer shrink-0"
+                      >
+                        应用
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="font-mono text-[11px] text-gray-800 truncate">
+                      {agent.config_summary.model || '未指定'}
+                    </div>
+                  )}
+                </div>
+              )}
+              {agent.config_summary.hasApiKey && (
+                <div className="flex items-center justify-between">
+                  <span className="text-gray-500">API Key</span>
+                  <span className="font-mono text-[11px] text-gray-500">
+                    {agent.config_summary.apiKeyPreview}
+                  </span>
+                </div>
+              )}
+            </>
           )}
-          {agent.config_summary.cliCommand && (
-            <div className="flex items-center justify-between">
-              <span className="text-gray-500">CLI 命令</span>
-              <span className="font-mono text-[11px] text-gray-800 truncate max-w-[150px]">
-                {agent.config_summary.cliCommand}
-              </span>
-            </div>
-          )}
-          {agent.config_summary.hasApiKey && (
-            <div className="flex items-center justify-between">
-              <span className="text-gray-500">API Key</span>
-              <span className="font-mono text-[11px] text-gray-500">
-                {agent.config_summary.apiKeyPreview}
-              </span>
+
+          {/* Fast Probe & Live Probe Actions */}
+          {agent.adapter_type !== 'mock' && (
+            <div className="pt-1.5 border-t border-[var(--ao-border-subtle)] space-y-1.5">
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  disabled={probing !== null}
+                  onClick={() => void handleProbe(false)}
+                  className="h-7 px-2 rounded-lg bg-white border border-[var(--ao-border-edge)] hover:bg-gray-50 text-[11px] font-medium text-gray-700 inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  {probing === 'fast' && <SpinnerIcon size={11} className="text-indigo-600" />}
+                  <span>快速检测</span>
+                </button>
+                {agent.adapter_type === 'local_cli' && (
+                  <button
+                    type="button"
+                    disabled={probing !== null}
+                    onClick={() => void handleProbe(true)}
+                    className="h-7 px-2 rounded-lg bg-indigo-50 border border-indigo-200/80 hover:bg-indigo-100 text-[11px] font-medium text-indigo-800 inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    {probing === 'live' && <SpinnerIcon size={11} className="text-indigo-700" />}
+                    <span>实弹探活</span>
+                  </button>
+                )}
+              </div>
+
+              {probeResult && (
+                <div
+                  className={`rounded-lg p-2 border text-[10.5px] space-y-0.5 ${
+                    probeResult.ok
+                      ? 'bg-emerald-50/90 border-emerald-200 text-emerald-900'
+                      : 'bg-rose-50/90 border-rose-200 text-rose-900'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1 font-medium">
+                    <span className="truncate">{probeResult.message}</span>
+                    {typeof probeResult.latencyMs === 'number' && (
+                      <span className="font-mono shrink-0">{probeResult.latencyMs}ms</span>
+                    )}
+                  </div>
+                  {probeResult.sampleOutput && (
+                    <div className="font-mono text-[10px] opacity-85 truncate">
+                      回复: {probeResult.sampleOutput}
+                    </div>
+                  )}
+                  {probeResult.hint && (
+                    <div className="text-[10px] opacity-85">{probeResult.hint}</div>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -319,6 +880,6 @@ export const AgentInspectorDrawer: React.FC = () => {
           </button>
         </div>
       </div>
-    </div>
+    </aside>
   );
 };

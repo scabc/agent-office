@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { CliInputMode, CliPermissionMode } from '../../shared/types.ts';
+import type { AgentTraceStep, CliInputMode, CliPermissionMode } from '../../shared/types.ts';
 import type { AgentInternal } from '../db/repo.ts';
 import {
   buildOfficeSystemPrompt,
@@ -107,8 +107,11 @@ export class LocalCliAdapter implements AgentAdapter {
     cliPathOverrides?: Record<string, string>;
     workingDir?: string;
     streamJson?: boolean;
+    sessionId?: string;
+    persistSession?: boolean;
     signal?: AbortSignal;
     onChunk?: (text: string) => void;
+    onTrace?: (step: AgentTraceStep) => void;
   }): Promise<ParsedCliOutput> {
     const { binaryPath } = this.resolveBinary(opts);
     const cwd = resolveValidatedWorkingDir(opts.workingDir);
@@ -123,12 +126,14 @@ export class LocalCliAdapter implements AgentAdapter {
       workingDir: opts.workingDir?.trim() || undefined,
       streamJson: Boolean(opts.streamJson),
       extraArgs: opts.cliExtraArgs,
+      sessionId: opts.sessionId,
+      persistSession: opts.persistSession,
     });
 
     const timeoutMs =
       Math.max(15, Math.min(600, Number(opts.cliTimeoutSec) || 90)) * 1000;
     const env = sanitizeCliEnv(opts.cliEnv);
-    const parser = createCliOutputParser(plan.useStreamJsonParser, opts.onChunk);
+    const parser = createCliOutputParser(plan.useStreamJsonParser, opts.onChunk, opts.onTrace);
 
     try {
       const stdout = await this.execProcess(
@@ -212,8 +217,48 @@ export class LocalCliAdapter implements AgentAdapter {
     return res.text;
   }
 
+  private buildIncrementalResumePrompt(ctx: TurnContext): string {
+    const agentMap = new Map(ctx.allAgents.map((a) => [a.id, a.name]));
+    let lastSelfIdx = -1;
+    for (let i = ctx.recentMessages.length - 1; i >= 0; i -= 1) {
+      const m = ctx.recentMessages[i];
+      if (m.sender_type === 'agent' && m.sender_id === ctx.agent.id) {
+        lastSelfIdx = i;
+        break;
+      }
+    }
+    const deltaMsgs =
+      lastSelfIdx >= 0
+        ? ctx.recentMessages.slice(lastSelfIdx + 1).slice(-6)
+        : ctx.recentMessages.slice(-4);
+    const recentDeltaText = deltaMsgs
+      .map((m) => {
+        const who =
+          m.sender_type === 'user'
+            ? '老板(用户)'
+            : m.sender_type === 'system'
+              ? '系统'
+              : agentMap.get(m.sender_id) || m.sender_id;
+        return `[${who}]: ${m.content}`;
+      })
+      .join('\n');
+    const promptBody = formatTriggerWithAttachments(ctx);
+    return [
+      recentDeltaText ? `【群聊新增消息（自你上次发言以来）】\n${recentDeltaText}` : '',
+      `【当前需要你回应（第 ${ctx.hop}/${ctx.maxHops} 轮）】\n${promptBody}`,
+      '如需要协作可继续 @同事名；若涉及花钱或不可撤销动作，末尾另起一行输出 <<<OFFICE_ACTION {"actionName":"...","summary":"...","estimatedCost":0,"payload":{}}>>>',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+  }
+
   async runTurn(ctx: TurnContext): Promise<TurnResult> {
+    const turnStart = Date.now();
     const preset = ctx.agent.config.cliPreset || 'custom';
+    const driver = getCliDriverSpec(preset);
+    const allowSession = Boolean(
+      driver?.supportsSessionResume && ctx.agent.config.cliSessionResume !== false,
+    );
     const systemPrompt = buildOfficeSystemPrompt(ctx);
     const transcript = formatConversationTranscript(ctx);
     const promptBody = formatTriggerWithAttachments(ctx);
@@ -227,7 +272,7 @@ export class LocalCliAdapter implements AgentAdapter {
       .filter(Boolean)
       .join('\n');
 
-    const res = await this.runStructuredPrompt({
+    const baseOpts = {
       preset,
       cliCommand: ctx.agent.config.cliCommand,
       cliArgs: ctx.agent.config.cliArgs,
@@ -237,15 +282,56 @@ export class LocalCliAdapter implements AgentAdapter {
       cliTimeoutSec: ctx.agent.config.cliTimeoutSec,
       cliEnv: ctx.agent.config.cliEnv,
       model: ctx.agent.config.model,
-      prompt: fullPrompt,
       cliPathOverrides: ctx.cliPathOverrides,
       workingDir: ctx.agent.config.workingDir,
       streamJson: true,
+      persistSession: allowSession,
       signal: ctx.signal,
       onChunk: ctx.onDelta,
-    });
+      onTrace: ctx.onTrace,
+    };
+
+    let res: ParsedCliOutput;
+    let resumedOk = false;
+    let sessionInvalidated = false;
+
+    if (allowSession && ctx.resumeSessionId) {
+      try {
+        res = await this.runStructuredPrompt({
+          ...baseOpts,
+          sessionId: ctx.resumeSessionId,
+          prompt: this.buildIncrementalResumePrompt(ctx),
+        });
+        resumedOk = true;
+      } catch (err) {
+        if (ctx.signal?.aborted) {
+          throw err;
+        }
+        sessionInvalidated = true;
+        ctx.onTrace?.({
+          id: `session-reset-${Date.now()}`,
+          kind: 'status',
+          title: '会话已过期，自动开启新会话',
+          detail: (err as Error).message.slice(0, 120),
+          status: 'done',
+          startedAt: Date.now(),
+        });
+        res = await this.runStructuredPrompt({
+          ...baseOpts,
+          sessionId: undefined,
+          prompt: fullPrompt,
+        });
+      }
+    } else {
+      res = await this.runStructuredPrompt({
+        ...baseOpts,
+        prompt: fullPrompt,
+      });
+    }
 
     const parsed = extractActionAndTaskMarkers(res.text);
+    const resolvedSessionId =
+      res.sessionId || (resumedOk ? ctx.resumeSessionId : undefined);
     return {
       text:
         parsed.cleanText ||
@@ -255,6 +341,11 @@ export class LocalCliAdapter implements AgentAdapter {
       proposedActions: parsed.proposedActions,
       taskCard: parsed.taskCard,
       usageCost: res.usageCost || 0,
+      ...(res.traceSteps && res.traceSteps.length > 0 ? { traceSteps: res.traceSteps } : {}),
+      ...(resolvedSessionId ? { cliSessionId: resolvedSessionId } : {}),
+      ...(resumedOk ? { cliResumed: true } : {}),
+      ...(sessionInvalidated ? { sessionInvalidated: true } : {}),
+      durationMs: Math.max(1, Date.now() - turnStart),
     };
   }
 

@@ -8,6 +8,7 @@ import type {
   ApprovalCategory,
   ApprovalRequest,
   ApprovalStatus,
+  CliSessionInfo,
   Department,
   Discussion,
   DiscussionStatus,
@@ -141,6 +142,7 @@ export function toPublicAgent(row: AgentRow | AgentInternal, secrets?: SecretsSt
       cliPermissionMode: config.cliPermissionMode,
       cliTimeoutSec: config.cliTimeoutSec,
       workingDir: config.workingDir,
+      cliSessionResume: config.cliSessionResume,
       cliEnvKeys: config.cliEnv
         ? Object.keys(config.cliEnv).filter((k) => Boolean(k.trim()))
         : undefined,
@@ -392,6 +394,7 @@ export class OfficeRepo {
 
   wipeAndReset(): void {
     this.db.exec(`
+      DELETE FROM cli_sessions;
       DELETE FROM approval_requests;
       DELETE FROM tasks;
       DELETE FROM memories;
@@ -654,6 +657,21 @@ export class OfficeRepo {
         delete mergedConfig.cliEnv;
       }
     }
+    if (patch.config && 'model' in patch.config && !patch.config.model?.trim()) {
+      delete mergedConfig.model;
+    }
+    if (patch.config && 'workingDir' in patch.config && !patch.config.workingDir?.trim()) {
+      delete mergedConfig.workingDir;
+    }
+
+    const nextAdapterType = patch.adapter_type ?? existing.adapter_type;
+    const runtimeChanged =
+      nextAdapterType !== existing.adapter_type ||
+      (mergedConfig.cliPreset || 'custom') !== (existing.config.cliPreset || 'custom') ||
+      (mergedConfig.cliCommand || '') !== (existing.config.cliCommand || '') ||
+      (mergedConfig.model || '') !== (existing.config.model || '') ||
+      (mergedConfig.workingDir || '') !== (existing.config.workingDir || '') ||
+      (mergedConfig.cliPermissionMode || 'chat_only') !== (existing.config.cliPermissionMode || 'chat_only');
 
     this.db
       .prepare(
@@ -668,13 +686,16 @@ export class OfficeRepo {
         patch.department_id ?? existing.department_id,
         patch.color ?? existing.color,
         patch.role_prompt ?? existing.role_prompt,
-        patch.adapter_type ?? existing.adapter_type,
+        nextAdapterType,
         JSON.stringify(mergedConfig),
         patch.status ?? existing.status,
         patch.quota_limit ?? existing.quota_limit,
         patch.quota_used ?? existing.quota_used,
         id,
       );
+    if (runtimeChanged || mergedConfig.cliSessionResume === false) {
+      this.clearAllCliSessionsForAgent(id);
+    }
     return this.getAgentPublic(id);
   }
 
@@ -1280,5 +1301,73 @@ export class OfficeRepo {
   deleteMemory(id: string): boolean {
     const res = this.db.prepare('DELETE FROM memories WHERE id = ?').run(id);
     return Number(res.changes) > 0;
+  }
+
+  getCliSession(roomId: string, agentId: string): CliSessionInfo | undefined {
+    return plainRow<CliSessionInfo>(
+      this.db
+        .prepare(
+          `SELECT room_id, agent_id, cli_preset, session_id, model, working_dir, turn_count, updated_at
+           FROM cli_sessions WHERE room_id = ? AND agent_id = ?`,
+        )
+        .get(roomId, agentId),
+    );
+  }
+
+  upsertCliSession(input: {
+    roomId: string;
+    agentId: string;
+    cliPreset: string;
+    sessionId: string;
+    model?: string | null;
+    workingDir?: string | null;
+  }): CliSessionInfo {
+    const now = new Date().toISOString();
+    const existing = this.getCliSession(input.roomId, input.agentId);
+    const nextTurnCount =
+      existing && existing.session_id === input.sessionId ? existing.turn_count + 1 : 1;
+
+    this.db
+      .prepare(
+        `INSERT INTO cli_sessions (room_id, agent_id, cli_preset, session_id, model, working_dir, turn_count, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(room_id, agent_id) DO UPDATE SET
+           cli_preset = excluded.cli_preset,
+           session_id = excluded.session_id,
+           model = excluded.model,
+           working_dir = excluded.working_dir,
+           turn_count = excluded.turn_count,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        input.roomId,
+        input.agentId,
+        input.cliPreset,
+        input.sessionId,
+        input.model ?? null,
+        input.workingDir ?? null,
+        nextTurnCount,
+        now,
+        now,
+      );
+
+    return this.getCliSession(input.roomId, input.agentId)!;
+  }
+
+  clearCliSession(roomId: string, agentId: string): boolean {
+    const res = this.db
+      .prepare('DELETE FROM cli_sessions WHERE room_id = ? AND agent_id = ?')
+      .run(roomId, agentId);
+    return Number(res.changes) > 0;
+  }
+
+  clearAllCliSessionsForAgent(agentId: string): number {
+    const res = this.db.prepare('DELETE FROM cli_sessions WHERE agent_id = ?').run(agentId);
+    return Number(res.changes);
+  }
+
+  clearAllCliSessionsForRoom(roomId: string): number {
+    const res = this.db.prepare('DELETE FROM cli_sessions WHERE room_id = ?').run(roomId);
+    return Number(res.changes);
   }
 }
