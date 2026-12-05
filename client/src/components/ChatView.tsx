@@ -1,0 +1,663 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { AttachmentRef, Discussion, Message } from '@shared/types';
+import { api } from '../api/client';
+import { useOfficeStore } from '../store/useOfficeStore';
+import { AvatarBadge } from './AvatarBadge';
+import { DiscussionCollapseCard } from './DiscussionCollapseCard';
+import {
+  AttachIcon,
+  CheckIcon,
+  CloseIcon,
+  FileIcon,
+  FilterIcon,
+  HistoryIcon,
+  ImageIcon,
+  MeetingRoomIcon,
+  MentionIcon,
+  SendIcon,
+  SlashCommandIcon,
+  SparkleIcon,
+  StopIcon,
+} from './icons';
+import { MessageBubble } from './MessageBubble';
+
+const SLASH_COMMANDS = [
+  { cmd: '/plan ', title: '/plan <复杂需求>', desc: '由总控调度智能拆解任务并并行派发' },
+  { cmd: '/task ', title: '/task <标题> [@成员]', desc: '创建任务板事项并可选直接派单' },
+  { cmd: '/meeting ', title: '/meeting <主题> [@成员]', desc: '开启分房玻璃会议室开展专题讨论' },
+  { cmd: '/remember ', title: '/remember <规范或决策>', desc: '写入长期团队共享记忆（全员生效）' },
+];
+
+type TimelineItem =
+  | { kind: 'message'; message: Message }
+  | { kind: 'discussion'; discussion: Discussion; messages: Message[] };
+
+export const ChatView: React.FC = () => {
+  const {
+    rooms,
+    activeRoomId,
+    departments,
+    agents,
+    discussions,
+    messages,
+    hasMoreMessages,
+    loadingOlderMessages,
+    settings,
+    streamingBuffers,
+    replyToMessageId,
+    composerDraft,
+    switchRoom,
+    loadOlderMessages,
+    setReplyToMessage,
+    setComposerDraft,
+    openAgentStudio,
+    setError,
+  } = useOfficeStore();
+
+  const [sending, setSending] = useState(false);
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [mentionIdx, setMentionIdx] = useState(0);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [senderFilter, setSenderFilter] = useState<string>('all');
+  const [attachments, setAttachments] = useState<AttachmentRef[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const [concludingMeeting, setConcludingMeeting] = useState(false);
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const activeRoom = rooms.find((r) => r.id === activeRoomId);
+
+  const agentsMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
+  const departmentsMap = useMemo(() => new Map(departments.map((d) => [d.id, d])), [departments]);
+  const discussionsMap = useMemo(() => new Map(discussions.map((d) => [d.id, d])), [discussions]);
+  const messagesMap = useMemo(() => new Map(messages.map((m) => [m.id, m])), [messages]);
+
+  const isFiltering = Boolean(searchQuery.trim()) || senderFilter !== 'all';
+  const filteredMessages = useMemo(() => {
+    if (!isFiltering) return messages;
+    const q = searchQuery.trim().toLowerCase();
+    return messages.filter((m) => {
+      if (senderFilter === 'user' && m.sender_type !== 'user') return false;
+      if (senderFilter !== 'all' && senderFilter !== 'user' && m.sender_id !== senderFilter) {
+        return false;
+      }
+      if (q && !m.content.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [messages, isFiltering, searchQuery, senderFilter]);
+
+  const timelineItems = useMemo<TimelineItem[]>(() => {
+    const items: TimelineItem[] = [];
+    const seenDiscussions = new Set<string>();
+
+    for (const msg of filteredMessages) {
+      if (!isFiltering && msg.discussion_id && discussionsMap.has(msg.discussion_id)) {
+        if (!seenDiscussions.has(msg.discussion_id)) {
+          seenDiscussions.add(msg.discussion_id);
+          const disc = discussionsMap.get(msg.discussion_id)!;
+          const groupMsgs = filteredMessages.filter((m) => m.discussion_id === disc.id);
+          items.push({ kind: 'discussion', discussion: disc, messages: groupMsgs });
+        }
+      } else {
+        items.push({ kind: 'message', message: msg });
+      }
+    }
+    return items;
+  }, [filteredMessages, isFiltering, discussionsMap]);
+
+  const activeAgents = agents.filter((a) => a.status === 'thinking' || a.status === 'working');
+  const streamList = Object.values(streamingBuffers).filter((s) => s.roomId === activeRoomId);
+  const standaloneStreams = streamList.filter(
+    (s) => !s.discussionId || !discussionsMap.has(s.discussionId),
+  );
+
+  const slashMatches = useMemo(() => {
+    if (!composerDraft.startsWith('/') || composerDraft.includes(' ')) return [];
+    const q = composerDraft.toLowerCase();
+    return SLASH_COMMANDS.filter((c) => c.cmd.toLowerCase().startsWith(q));
+  }, [composerDraft]);
+
+  const uploadFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+    setUploading(true);
+    try {
+      for (const file of files.slice(0, 4)) {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error(`读取 ${file.name} 失败`));
+          reader.readAsDataURL(file);
+        });
+        const res = await api.uploadAttachment({
+          name: file.name || `paste-${Date.now()}.png`,
+          mimeType: file.type || 'application/octet-stream',
+          base64Data: dataUrl,
+        });
+        setAttachments((prev) => [...prev, res.attachment]);
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleConcludeMeeting = async () => {
+    if (!activeRoom || activeRoom.type !== 'meeting' || concludingMeeting) return;
+    setConcludingMeeting(true);
+    try {
+      await api.concludeRoom(activeRoom.id);
+      await switchRoom('room-main');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setConcludingMeeting(false);
+    }
+  };
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages.length, streamList.length]);
+
+  const mentionCandidates = useMemo(() => {
+    if (mentionQuery === null) return [];
+    const q = mentionQuery.toLowerCase();
+    const list: { type: 'dept' | 'agent'; id: string; name: string; color: string; sub: string }[] = [
+      ...departments.map((d) => ({
+        type: 'dept' as const,
+        id: d.id,
+        name: d.name,
+        color: d.color,
+        sub: '部门派单',
+      })),
+      ...agents
+        .filter((a) => a.status !== 'offline')
+        .map((a) => ({
+          type: 'agent' as const,
+          id: a.id,
+          name: a.name,
+          color: a.color,
+          sub: departmentsMap.get(a.department_id)?.name || '成员',
+        })),
+    ];
+    return list.filter((item) => item.name.toLowerCase().includes(q));
+  }, [mentionQuery, departments, agents, departmentsMap]);
+
+  const handleDraftChange = (val: string) => {
+    setComposerDraft(val);
+    const match = val.match(/@([^\s@]*)$/);
+    if (match) {
+      setMentionQuery(match[1]);
+      setMentionIdx(0);
+    } else {
+      setMentionQuery(null);
+    }
+  };
+
+  const insertMention = (name: string) => {
+    const replaced = composerDraft.replace(/@([^\s@]*)$/, `@${name} `);
+    setComposerDraft(replaced);
+    setMentionQuery(null);
+    textareaRef.current?.focus();
+  };
+
+  const handleSend = async () => {
+    const trimmed = composerDraft.trim();
+    if ((!trimmed && attachments.length === 0) || sending) return;
+    setSending(true);
+    const pendingAttachments = [...attachments];
+    setComposerDraft('');
+    setAttachments([]);
+    setMentionQuery(null);
+    const replyId = replyToMessageId;
+    setReplyToMessage(null);
+    try {
+      await api.sendMessage({
+        room_id: activeRoomId,
+        content: trimmed || '请结合附件内容协助处理',
+        reply_to_id: replyId,
+        attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
+      });
+    } catch (err) {
+      setError((err as Error).message);
+      setComposerDraft(trimmed);
+      setAttachments(pendingAttachments);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (mentionQuery !== null && mentionCandidates.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setMentionIdx((i) => (i + 1) % mentionCandidates.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setMentionIdx((i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length);
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        insertMention(mentionCandidates[mentionIdx].name);
+        return;
+      }
+      if (e.key === 'Escape') {
+        setMentionQuery(null);
+        return;
+      }
+    }
+
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      void handleSend();
+    }
+  };
+
+  const replyTarget = replyToMessageId ? messagesMap.get(replyToMessageId) : undefined;
+  const replyWho = replyTarget
+    ? replyTarget.sender_type === 'user'
+      ? '我'
+      : agentsMap.get(replyTarget.sender_id)?.name || '系统'
+    : '';
+
+  return (
+    <section
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragOver(true);
+      }}
+      onDragLeave={() => setDragOver(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragOver(false);
+        if (e.dataTransfer.files?.length) {
+          void uploadFiles(e.dataTransfer.files);
+        }
+      }}
+      className="flex flex-col h-full bg-[#F4F5F7] min-w-0 relative"
+    >
+      {dragOver && (
+        <div className="absolute inset-0 bg-indigo-500/10 border-2 border-dashed border-indigo-400 z-30 flex items-center justify-center pointer-events-none">
+          <div className="px-4 py-2 rounded-xl bg-white shadow-md text-xs font-semibold text-indigo-700">
+            松开即可上传图片或代码/文档作为对话附件
+          </div>
+        </div>
+      )}
+
+      {activeRoom?.type === 'meeting' && (
+        <div className="px-4 sm:px-6 py-2.5 bg-sky-50/90 border-b border-sky-200/80 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <MeetingRoomIcon size={16} className="text-sky-600" active />
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-sky-950 truncate">{activeRoom.name}</div>
+              <div className="text-[11px] text-sky-700 truncate">
+                议题：{activeRoom.topic || '专题讨论'}
+                {activeRoom.member_agent_ids?.length
+                  ? ` · 参会 ${activeRoom.member_agent_ids.length} 位成员`
+                  : ''}
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void switchRoom('room-main')}
+              className="ao-btn ao-btn-ghost !h-7 px-2.5 text-[11px]"
+            >
+              返回主办公室
+            </button>
+            <button
+              type="button"
+              disabled={concludingMeeting}
+              onClick={() => void handleConcludeMeeting()}
+              className="inline-flex items-center gap-1 h-7 px-3 rounded-[9px] bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-medium cursor-pointer shrink-0 disabled:opacity-50"
+            >
+              <CheckIcon size={13} />
+              <span>{concludingMeeting ? '总结汇报中…' : '结会并汇报主房间'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Compact room message filter bar */}
+      <div className="px-4 sm:px-6 pt-2.5 pb-1 flex items-center justify-between gap-2">
+        {searchOpen ? (
+          <div className="flex-1 flex items-center gap-2 bg-white border border-gray-200 rounded-xl px-2.5 py-1.5 shadow-2xs">
+            <FilterIcon size={14} className="text-gray-400" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="筛选本房间历史消息…"
+              className="flex-1 min-w-0 text-xs bg-transparent text-gray-900 focus:outline-none"
+            />
+            <select
+              value={senderFilter}
+              onChange={(e) => setSenderFilter(e.target.value)}
+              className="text-[11px] text-gray-600 bg-gray-50 border border-gray-200 rounded-lg px-1.5 py-0.5"
+            >
+              <option value="all">全部成员</option>
+              <option value="user">仅我</option>
+              {agents.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                </option>
+              ))}
+            </select>
+            {isFiltering && (
+              <span className="text-[11px] text-gray-400 shrink-0 ao-tabular">{filteredMessages.length} 条</span>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setSearchOpen(false);
+                setSearchQuery('');
+                setSenderFilter('all');
+              }}
+              className="p-0.5 text-gray-400 hover:text-gray-700 cursor-pointer"
+            >
+              <CloseIcon size={14} />
+            </button>
+          </div>
+        ) : (
+          <div className="w-full flex justify-end">
+            <button
+              type="button"
+              onClick={() => {
+                setSearchOpen(true);
+                setTimeout(() => searchInputRef.current?.focus(), 20);
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] text-gray-500 hover:text-gray-800 hover:bg-white/80 transition-colors cursor-pointer"
+            >
+              <FilterIcon size={12} />
+              <span>筛选本房消息</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Message stream */}
+      <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-3 space-y-3.5">
+        {hasMoreMessages && !isFiltering && (
+          <div className="flex justify-center">
+            <button
+              type="button"
+              disabled={loadingOlderMessages}
+              onClick={() => void loadOlderMessages()}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white border border-gray-200 hover:bg-gray-50 text-[11px] text-gray-600 shadow-2xs cursor-pointer disabled:opacity-50"
+            >
+              <HistoryIcon size={12} />
+              <span>{loadingOlderMessages ? '正在加载…' : '加载更早消息'}</span>
+            </button>
+          </div>
+        )}
+
+        {messages.length === 0 && (
+          <div className="h-full flex flex-col items-center justify-center text-center px-6 py-12">
+            <div className="w-12 h-12 rounded-2xl bg-white border border-gray-200 flex items-center justify-center shadow-xs mb-3">
+              <SparkleIcon size={20} className="text-indigo-600" />
+            </div>
+            <h3 className="text-sm font-semibold text-gray-900">欢迎来到 {settings.roomName}</h3>
+            <p className="text-xs text-gray-500 max-w-md mt-1.5 leading-relaxed">
+              {settings.welcomeText}
+            </p>
+            {agents.length === 0 && (
+              <button
+                type="button"
+                onClick={() => openAgentStudio('create')}
+                className="ao-btn ao-btn-primary mt-4"
+              >
+                前往 Agent Studio 添加第一位成员
+              </button>
+            )}
+          </div>
+        )}
+
+        {timelineItems.map((item) => {
+          if (item.kind === 'discussion') {
+            const discStreams = streamList
+              .filter((s) => s.discussionId === item.discussion.id)
+              .map((s) => ({ agentId: s.agentId, text: s.text }));
+            return (
+              <DiscussionCollapseCard
+                key={item.discussion.id}
+                discussion={item.discussion}
+                messages={item.messages}
+                agentsMap={agentsMap}
+                departmentsMap={departmentsMap}
+                messagesMap={messagesMap}
+                streamingText={discStreams}
+                defaultExpanded={!settings.discussionFolding}
+              />
+            );
+          }
+
+          return (
+            <MessageBubble
+              key={item.message.id}
+              message={item.message}
+              agentsMap={agentsMap}
+              departmentsMap={departmentsMap}
+              messagesMap={messagesMap}
+            />
+          );
+        })}
+
+        {/* Active standalone streaming bubbles */}
+        {standaloneStreams.map((sb) => {
+          const ag = agentsMap.get(sb.agentId);
+          return (
+            <div key={sb.tempId} className="flex items-start gap-2.5">
+              <AvatarBadge
+                name={ag?.name || 'A'}
+                color={ag?.color || '#4A6CF7'}
+                status="working"
+                size="md"
+              />
+              <div className="max-w-[82%]">
+                <div className="flex items-center gap-2 mb-1">
+                  <span className="text-xs font-semibold" style={{ color: ag?.color || '#111827' }}>
+                    {ag?.name || 'Agent'}
+                  </span>
+                  <span className="text-[11px] text-blue-600">正在输出…</span>
+                </div>
+                <div className="rounded-2xl rounded-tl-sm bg-white border border-gray-200/80 px-3.5 py-2.5 text-[13px] text-gray-800 leading-relaxed whitespace-pre-wrap">
+                  {sb.text}
+                  <span className="inline-block w-1.5 h-3.5 bg-indigo-500 ml-1 animate-pulse align-middle" />
+                </div>
+              </div>
+            </div>
+          );
+        })}
+
+        <div ref={bottomRef} />
+      </div>
+
+      {/* Quiet status strip + Composer */}
+      <div className="px-4 sm:px-6 pb-4 pt-2 bg-gradient-to-t from-[#F4F5F7] via-[#F4F5F7] to-transparent relative">
+        {activeAgents.length > 0 && (
+          <div className="mb-1.5 px-2 flex flex-wrap items-center gap-2 text-[11px] text-gray-500">
+            <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse" />
+            <span>
+              {activeAgents.map((a) => `${a.name}（${a.status === 'thinking' ? '思考中' : '干活中'}）`).join(' · ')}
+            </span>
+            <div className="flex items-center gap-1">
+              {activeAgents.map((a) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  onClick={() => void api.abortAgentTurn(a.id)}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-medium cursor-pointer"
+                >
+                  <StopIcon size={10} />
+                  <span>停止 {a.name}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Slash commands autocomplete */}
+        {slashMatches.length > 0 && (
+          <div className="absolute bottom-full left-6 mb-2 w-80 bg-white rounded-2xl border border-gray-200 shadow-lg py-1.5 z-30">
+            <div className="px-3 py-1 text-[10px] font-semibold text-gray-400 uppercase">快捷指令</div>
+            {slashMatches.map((sc) => (
+              <button
+                key={sc.cmd}
+                type="button"
+                onClick={() => {
+                  setComposerDraft(sc.cmd);
+                  textareaRef.current?.focus();
+                }}
+                className="w-full px-3 py-2 text-left hover:bg-indigo-50/70 transition-colors cursor-pointer"
+              >
+                <div className="text-xs font-semibold text-gray-900 font-mono">{sc.title}</div>
+                <div className="text-[11px] text-gray-500">{sc.desc}</div>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* @ mention autocomplete */}
+        {mentionQuery !== null && mentionCandidates.length > 0 && (
+          <div className="absolute bottom-full left-6 mb-2 w-64 bg-white rounded-2xl border border-gray-200 shadow-lg py-1.5 z-30 max-h-56 overflow-y-auto">
+            <div className="px-3 py-1 text-[10px] font-semibold text-gray-400 uppercase">选择 @ 对象</div>
+            {mentionCandidates.map((cand, idx) => (
+              <button
+                key={`${cand.type}-${cand.id}`}
+                type="button"
+                onClick={() => insertMention(cand.name)}
+                className={`w-full px-3 py-1.5 flex items-center justify-between text-left text-xs transition-colors cursor-pointer ${
+                  idx === mentionIdx ? 'bg-indigo-50 text-indigo-950' : 'hover:bg-gray-50 text-gray-800'
+                }`}
+              >
+                <span className="flex items-center gap-2 font-medium">
+                  <span className="w-2 h-2 rounded-full" style={{ backgroundColor: cand.color }} />
+                  {cand.name}
+                </span>
+                <span className="text-[11px] text-gray-400">{cand.sub}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="bg-white rounded-2xl border border-gray-200/90 shadow-xs overflow-hidden focus-within:ring-2 focus-within:ring-gray-900/10 focus-within:border-gray-300 transition-all">
+          {replyTarget && (
+            <div className="px-3.5 py-2 bg-gray-50 border-b border-gray-100 flex items-center justify-between gap-2 text-xs text-gray-600">
+              <span className="truncate">
+                引用回复 <strong className="text-gray-800">{replyWho}</strong>：{replyTarget.content.slice(0, 72)}
+              </span>
+              <button
+                type="button"
+                onClick={() => setReplyToMessage(null)}
+                className="p-0.5 text-gray-400 hover:text-gray-700 cursor-pointer"
+              >
+                <CloseIcon size={14} />
+              </button>
+            </div>
+          )}
+
+          {attachments.length > 0 && (
+            <div className="px-3 py-2 bg-gray-50/70 border-b border-gray-100 flex flex-wrap items-center gap-2">
+              {attachments.map((att) => (
+                <div
+                  key={att.id}
+                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-white border border-gray-200 text-xs text-gray-700"
+                >
+                  {att.isImage ? (
+                    <ImageIcon size={14} className="text-indigo-500" />
+                  ) : (
+                    <FileIcon size={14} className="text-emerald-600" />
+                  )}
+                  <span className="max-w-[140px] truncate">{att.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => setAttachments((prev) => prev.filter((x) => x.id !== att.id))}
+                    className="text-gray-400 hover:text-rose-600 cursor-pointer"
+                  >
+                    <CloseIcon size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="flex items-end gap-1.5 p-2.5">
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept="image/*,.txt,.md,.json,.csv,.yaml,.yml,.ts,.tsx,.js,.py,.html,.css,.log"
+              onChange={(e) => {
+                if (e.target.files?.length) void uploadFiles(e.target.files);
+                e.target.value = '';
+              }}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={uploading}
+              onClick={() => fileInputRef.current?.click()}
+              title="上传图片、文档或代码附件（也支持拖拽/粘贴图片）"
+              className="p-2 rounded-xl text-gray-400 hover:text-gray-700 hover:bg-gray-100 transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+            >
+              <AttachIcon size={16} />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDraftChange(`${composerDraft}@`)}
+              title="插入 @ 提及同事或部门"
+              className="p-2 rounded-xl text-gray-400 hover:text-gray-700 hover:bg-gray-100 transition-colors cursor-pointer shrink-0"
+            >
+              <MentionIcon size={16} />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                handleDraftChange('/');
+                textareaRef.current?.focus();
+              }}
+              title="插入 / 快捷指令（/plan · /task · /meeting · /remember）"
+              className="p-2 rounded-xl text-gray-400 hover:text-gray-700 hover:bg-gray-100 transition-colors cursor-pointer shrink-0"
+            >
+              <SlashCommandIcon size={16} />
+            </button>
+            <textarea
+              ref={textareaRef}
+              rows={2}
+              value={composerDraft}
+              onChange={(e) => handleDraftChange(e.target.value)}
+              onKeyDown={handleKeyDown}
+              onPaste={(e) => {
+                const files = e.clipboardData?.files;
+                if (files && files.length > 0) {
+                  void uploadFiles(files);
+                }
+              }}
+              placeholder="发消息派活给同事… 输入 @ 提及成员，/ 呼出指令（/plan · /task · /meeting · /remember）"
+              className="flex-1 resize-none bg-transparent text-sm text-gray-900 placeholder:text-gray-400 focus:outline-none py-1.5 max-h-36"
+            />
+            <button
+              type="button"
+              disabled={(!composerDraft.trim() && attachments.length === 0) || sending || uploading}
+              onClick={handleSend}
+              className="ao-btn ao-btn-primary shrink-0"
+            >
+              <SendIcon size={14} />
+              <span>发送</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+};

@@ -1,0 +1,81 @@
+appId: com.agentoffice.desktop
+productName: Agent Office
+copyright: Copyright © 2026 Agent Office
+asar: true
+npmRebuild: false
+
+directories:
+  output: release
+  buildResources: build-assets
+
+files:
+  - dist/desktop/**/*
+  - dist/server/**/*
+  - package.json
+  - "!node_modules/.cache/**"
+  - "!node_modules/@types/**"
+  - "!node_modules/typescript/**"
+
+extraResources:
+  - from: dist/client
+    to: client
+  - from: build-assets/trayTemplate.png
+    to: icons/trayTemplate.png
+  - from: build-assets/trayTemplate@2x.png
+    to: icons/trayTemplate@2x.png
+
+mac:
+  category: public.app-category.productivity
+  icon: build-assets/icon.icns
+  identity: null
+  hardenedRuntime: false
+  target:
+    - target: dmg
+      arch:
+        - arm64
+    - target: zip
+      arch:
+        - arm64
+
+dmg:
+  title: Agent Office
+  window:
+    width: 540
+    height: 360
+  contents:
+    - x: 140
+      y: 170
+    - x: 400
+      y: 170
+      type: link
+      path: /Applications
+
+win:
+  icon: build-assets/icon.png
+  target:
+    - target: nsis
+      arch:
+        - x64
+        - arm64
+    - target: portable
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+
+linux:
+  icon: build-assets/icon.png
+  category: Utility
+  target:
+    - target: AppImage
+      arch:
+        - x64
+        - arm64
+    - target: deb
+      arch:
+        - x64
+        - arm64

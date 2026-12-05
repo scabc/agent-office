@@ -1,0 +1,145 @@
+import React from 'react';
+import type { AgentPublic, Department, Discussion, Message } from '@shared/types';
+import { api } from '../api/client';
+import { useOfficeStore } from '../store/useOfficeStore';
+import { AvatarBadge } from './AvatarBadge';
+import { ChevronDownIcon, ChevronRightIcon, StopIcon, ZoneCollabIcon } from './icons';
+import { MessageBubble } from './MessageBubble';
+
+interface DiscussionCollapseCardProps {
+  discussion: Discussion;
+  messages: Message[];
+  agentsMap: Map<string, AgentPublic>;
+  departmentsMap: Map<string, Department>;
+  messagesMap: Map<string, Message>;
+  streamingText?: { agentId: string; text: string }[];
+  defaultExpanded?: boolean;
+}
+
+export const DiscussionCollapseCard: React.FC<DiscussionCollapseCardProps> = ({
+  discussion,
+  messages,
+  agentsMap,
+  departmentsMap,
+  messagesMap,
+  streamingText = [],
+  defaultExpanded = false,
+}) => {
+  const { expandedDiscussionIds, toggleDiscussionExpanded, setError } = useOfficeStore();
+  const hasHighlightedInside = useOfficeStore((s) =>
+    messages.some((m) => m.id === s.highlightedMessageId),
+  );
+  const explicit = expandedDiscussionIds[discussion.id];
+  const isExpanded = (explicit !== undefined ? explicit : defaultExpanded) || hasHighlightedInside;
+
+  const participants = discussion.participant_agent_ids
+    .map((id) => agentsMap.get(id))
+    .filter((a): a is AgentPublic => Boolean(a));
+
+  const handleStop = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      await api.stopDiscussion(discussion.id);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const isActive = discussion.status === 'active';
+
+  return (
+    <div className="ao-surface-card my-2 overflow-hidden transition-all border-indigo-200/75">
+      {/* Calm clickable Swarm-style summary header */}
+      <div
+        onClick={() => toggleDiscussionExpanded(discussion.id)}
+        className="px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer hover:bg-indigo-50/45 transition-colors select-none"
+      >
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          <div className="flex -space-x-2 shrink-0">
+            {participants.slice(0, 4).map((p) => (
+              <div key={p.id} className="ring-2 ring-white rounded-xl">
+                <AvatarBadge name={p.name} color={p.color} size="sm" />
+              </div>
+            ))}
+          </div>
+
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-950">
+                <ZoneCollabIcon size={14} className="text-indigo-600" active />
+                Agent 开放协作讨论
+              </span>
+              <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-white/85 text-indigo-700 border border-indigo-200/70 font-medium ao-tabular">
+                {messages.length} 条接力
+              </span>
+              {isActive ? (
+                <span className="inline-flex items-center gap-1 text-[11px] text-blue-700 font-medium">
+                  <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse" />
+                  讨论中
+                </span>
+              ) : discussion.status === 'stopped' ? (
+                <span className="text-[11px] text-gray-500">已暂停</span>
+              ) : (
+                <span className="text-[11px] text-emerald-700">已收敛</span>
+              )}
+            </div>
+            <p className="text-xs text-gray-600 truncate mt-0.5">{discussion.summary}</p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {isActive && (
+            <button
+              type="button"
+              onClick={handleStop}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 text-[11px] font-medium transition-colors cursor-pointer"
+            >
+              <StopIcon size={11} />
+              暂停
+            </button>
+          )}
+          <span className="inline-flex items-center gap-0.5 text-xs font-medium text-indigo-700">
+            {isExpanded ? (
+              <>
+                收起 <ChevronDownIcon size={14} />
+              </>
+            ) : (
+              <>
+                展开全文 <ChevronRightIcon size={14} />
+              </>
+            )}
+          </span>
+        </div>
+      </div>
+
+      {/* Expanded replay timeline */}
+      {isExpanded && (
+        <div className="border-t border-indigo-200/60 bg-white/60 px-4 py-3 space-y-3">
+          {messages.map((msg) => (
+            <MessageBubble
+              key={msg.id}
+              message={msg}
+              agentsMap={agentsMap}
+              departmentsMap={departmentsMap}
+              messagesMap={messagesMap}
+              compact
+            />
+          ))}
+
+          {streamingText.map((sb, idx) => {
+            const ag = agentsMap.get(sb.agentId);
+            return (
+              <div key={idx} className="flex items-start gap-2.5 opacity-90">
+                <AvatarBadge name={ag?.name || 'A'} color={ag?.color || '#4A6CF7'} status="working" size="sm" />
+                <div className="rounded-2xl rounded-tl-sm bg-white border border-gray-200 px-3 py-2 text-xs text-gray-700 whitespace-pre-wrap">
+                  {sb.text}
+                  <span className="inline-block w-1.5 h-3.5 bg-indigo-500 ml-1 animate-pulse align-middle" />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
