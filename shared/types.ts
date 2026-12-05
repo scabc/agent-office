@@ -270,6 +270,27 @@ export interface AgentTestResult {
   hint?: string;
 }
 
+export type ModelTier = 'flagship' | 'balanced' | 'fast' | 'reasoning' | 'free' | 'local';
+
+export interface CliModelOption {
+  id: string;
+  label: string;
+  provider?: string;
+  tier?: ModelTier;
+  contextWindow?: string;
+  description?: string;
+  isDefault?: boolean;
+  source: 'live' | 'catalog';
+}
+
+export interface CliModelsResponse {
+  preset: string;
+  models: CliModelOption[];
+  source: 'live' | 'catalog';
+  authWarning?: string | null;
+  fetchedAt: string;
+}
+
 export type ProviderId = 'openai' | 'deepseek' | 'openrouter' | 'anthropic' | 'gemini' | 'custom';
 
 export type BrainSource = 'auto' | 'provider' | 'local_cli';

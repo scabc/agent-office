@@ -303,7 +303,7 @@ process.stdin.on('end', () => setTimeout(() => {
   const end = Date.now();
   fs.writeFileSync(${JSON.stringify(timingPath)}, JSON.stringify({ start, end }));
   process.stdout.write('${name} 已完成汇报');
-}, 240));
+}, 600));
 `,
         { mode: 0o755 },
       );

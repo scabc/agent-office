@@ -5,6 +5,7 @@ import type {
   AgentConfig,
   AgentTestResult,
   CliInputMode,
+  CliModelOption,
   CliPermissionMode,
   CliPresetId,
   DiscoveredCli,
@@ -14,6 +15,14 @@ import type {
 import { api } from '../api/client';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { AvatarBadge } from './AvatarBadge';
+import {
+  API_PROVIDER_CARDS,
+  StudioKernelSummaryBanner,
+  VisualApiProviderGallery,
+  VisualCliGallery,
+  VisualModelPicker,
+  type ApiProviderCardSpec,
+} from './StudioCliModelPicker';
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -193,9 +202,13 @@ export const AssetsZoneView: React.FC = () => {
   const [cliEnvText, setCliEnvText] = useState('');
   const [cliEnvDirty, setCliEnvDirty] = useState(false);
   const [rawPasteCmd, setRawPasteCmd] = useState('');
-  const [showAllClis, setShowAllClis] = useState(false);
   const [showAdvancedCli, setShowAdvancedCli] = useState(false);
   const [refreshingClis, setRefreshingClis] = useState(false);
+
+  const [activeCliModels, setActiveCliModels] = useState<CliModelOption[]>([]);
+  const [modelsSource, setModelsSource] = useState<'live' | 'catalog'>('catalog');
+  const [modelsAuthWarning, setModelsAuthWarning] = useState<string | null>(null);
+  const [loadingModels, setLoadingModels] = useState(false);
 
   const [batchImportOpen, setBatchImportOpen] = useState(false);
   const [selectedImportIds, setSelectedImportIds] = useState<string[]>([]);
@@ -235,9 +248,21 @@ export const AssetsZoneView: React.FC = () => {
 
   const deptMap = useMemo(() => new Map(departments.map((d) => [d.id, d])), [departments]);
   const installedClis = useMemo(() => discoveredClis.filter((c) => c.installed), [discoveredClis]);
-  const uninstalledClis = useMemo(() => discoveredClis.filter((c) => !c.installed), [discoveredClis]);
   const ollamaInfo = discoveredClis.find((c) => c.id === 'ollama');
   const activeCliInfo = discoveredClis.find((c) => c.id === cliPreset);
+  const activeApiCard = useMemo(
+    () => API_PROVIDER_CARDS.find((p) => p.id === apiPresetId) || API_PROVIDER_CARDS[0],
+    [apiPresetId],
+  );
+  const selectedModelMeta = useMemo(() => {
+    if (kind === 'local_cli') {
+      return activeCliModels.find((m) => m.id === model);
+    }
+    if (kind === 'api') {
+      return activeApiCard.models.find((m) => m.id === model);
+    }
+    return undefined;
+  }, [kind, activeCliModels, activeApiCard, model]);
   const importedCliPresetSet = useMemo(
     () =>
       new Set(
@@ -267,7 +292,7 @@ export const AssetsZoneView: React.FC = () => {
       setRawPasteCmd('');
       setApiPresetId('openai');
       setBaseUrl('https://api.openai.com/v1');
-      setModel('gpt-4o-mini');
+      setModel('');
       setApiKey('');
       setWebhookUrl('');
       setMcpEndpoint('');
@@ -366,12 +391,59 @@ export const AssetsZoneView: React.FC = () => {
     return {};
   };
 
+  useEffect(() => {
+    if (kind !== 'local_cli' || cliPreset === 'custom') {
+      setActiveCliModels([]);
+      setModelsAuthWarning(null);
+      setModelsSource('catalog');
+      return;
+    }
+    let cancelled = false;
+    setLoadingModels(true);
+    void api
+      .listCliModels(cliPreset)
+      .then((res) => {
+        if (cancelled) return;
+        setActiveCliModels(res.models);
+        setModelsSource(res.source);
+        setModelsAuthWarning(res.authWarning ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setActiveCliModels([]);
+          setModelsSource('catalog');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingModels(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [kind, cliPreset]);
+
+  const handleRefreshCliModels = async () => {
+    if (cliPreset === 'custom') return;
+    setLoadingModels(true);
+    try {
+      const res = await api.listCliModels(cliPreset, true);
+      setActiveCliModels(res.models);
+      setModelsSource(res.source);
+      setModelsAuthWarning(res.authWarning ?? null);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setLoadingModels(false);
+    }
+  };
+
   const selectCli = (cli: DiscoveredCli) => {
+    const switchingPreset = cli.id !== cliPreset;
     setCliPreset(cli.id);
     setCliCommand(cli.binaryPath || cli.command);
     setTestResult(null);
-    if (cli.id === 'ollama' && cli.models?.length && !model) {
-      setModel(cli.models[0]);
+    if (switchingPreset) {
+      setModel(cli.id === 'ollama' && cli.models?.[0] ? cli.models[0] : '');
     }
     if (studioMode === 'create' && !name) {
       setName(`${cli.name} 专员`);
@@ -379,10 +451,12 @@ export const AssetsZoneView: React.FC = () => {
   };
 
   const selectCustomCli = () => {
+    const switchingPreset = cliPreset !== 'custom';
     setCliPreset('custom');
     if (!cliCommand || installedClis.some((c) => c.binaryPath === cliCommand || c.command === cliCommand)) {
       setCliCommand('');
     }
+    if (switchingPreset) setModel('');
     setTestResult(null);
   };
 
@@ -407,7 +481,7 @@ export const AssetsZoneView: React.FC = () => {
     }
   };
 
-  const selectApiPreset = (preset: ApiPreset) => {
+  const selectApiProviderCard = (preset: ApiProviderCardSpec) => {
     setApiPresetId(preset.id);
     setBaseUrl(preset.baseUrl);
     if (preset.id === 'ollama' && ollamaInfo?.models?.length) {
@@ -852,119 +926,29 @@ export const AssetsZoneView: React.FC = () => {
                 })}
               </div>
 
+              <StudioKernelSummaryBanner
+                kind={kind}
+                cliPreset={cliPreset}
+                cliInfo={activeCliInfo}
+                cliPermissionMode={cliPermissionMode}
+                apiPresetId={apiPresetId}
+                model={model}
+                selectedModelMeta={selectedModelMeta}
+                externalProto={externalProto}
+              />
+
               {kind === 'local_cli' && (
-                <div className="space-y-3.5 pt-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-gray-500">
-                      已安装 <strong className="text-gray-800">{installedClis.length}</strong> / 共支持{' '}
-                      {discoveredClis.length} 款内置 CLI（支持自定义命令行）
-                    </span>
-                    <button
-                      type="button"
-                      disabled={refreshingClis}
-                      onClick={() => void handleRescanClis()}
-                      className="ao-btn ao-btn-ghost !h-7 px-2.5 text-[11px]"
-                    >
-                      {refreshingClis ? <SpinnerIcon size={12} /> : <RefreshIcon size={12} />}
-                      <span>重新扫描</span>
-                    </button>
-                  </div>
+                <div className="space-y-3.5 pt-1">
+                  <VisualCliGallery
+                    discoveredClis={discoveredClis}
+                    selectedPreset={cliPreset}
+                    refreshing={refreshingClis}
+                    onSelectCli={selectCli}
+                    onSelectCustom={selectCustomCli}
+                    onRescan={() => void handleRescanClis()}
+                  />
 
-                  {/* Installed CLIs + Custom CLI Card */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                    {installedClis.map((cli) => (
-                      <button
-                        key={cli.id}
-                        type="button"
-                        onClick={() => selectCli(cli)}
-                        className={`p-2.5 rounded-[10px] border text-left cursor-pointer transition-all ${
-                          cliPreset === cli.id
-                            ? 'border-gray-900 bg-gray-50 shadow-2xs'
-                            : 'border-[var(--ao-border-edge)] bg-white hover:bg-gray-50/70'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-1.5 text-xs font-semibold text-gray-900">
-                          <span className="truncate">{cli.name}</span>
-                          <span className="text-[10px] text-emerald-700 bg-emerald-50 border border-emerald-200/70 px-1.5 py-0.5 rounded-full shrink-0">
-                            已探测
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between gap-1 mt-1">
-                          <span className="text-[10px] text-gray-500 font-mono truncate">
-                            {cli.binaryPath || cli.command}
-                          </span>
-                          {cli.version && (
-                            <span className="text-[9.5px] text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded font-mono shrink-0 max-w-[92px] truncate">
-                              {cli.version}
-                            </span>
-                          )}
-                        </div>
-                      </button>
-                    ))}
-
-                    <button
-                      type="button"
-                      data-cli-preset="custom"
-                      onClick={selectCustomCli}
-                      className={`p-2.5 rounded-[10px] border text-left cursor-pointer transition-all ${
-                        cliPreset === 'custom'
-                          ? 'border-gray-900 bg-gray-50 shadow-2xs'
-                          : 'border-dashed border-gray-300 bg-white/80 hover:bg-white'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-1.5 text-xs font-semibold text-gray-900">
-                        <span>自定义 CLI 命令</span>
-                        <span className="text-[10px] text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded-full">
-                          万能接入
-                        </span>
-                      </div>
-                      <div className="text-[10px] text-gray-500 mt-1 truncate">
-                        粘贴任意命令行，支持 stdin / {'{{prompt}}'} / {'{{prompt_file}}'}
-                      </div>
-                    </button>
-                  </div>
-
-                  {/* Collapsible uninstalled built-in presets */}
-                  {uninstalledClis.length > 0 && (
-                    <div>
-                      <button
-                        type="button"
-                        onClick={() => setShowAllClis((v) => !v)}
-                        className="inline-flex items-center gap-1 text-[11px] text-gray-500 hover:text-gray-800 cursor-pointer"
-                      >
-                        {showAllClis ? <ChevronDownIcon size={13} /> : <ChevronRightIcon size={13} />}
-                        <span>
-                          {showAllClis ? '收起' : '展开'}其余 {uninstalledClis.length} 个未安装内置 CLI 预设
-                        </span>
-                      </button>
-                      {showAllClis && (
-                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mt-2">
-                          {uninstalledClis.map((cli) => (
-                            <button
-                              key={cli.id}
-                              type="button"
-                              onClick={() => selectCli(cli)}
-                              className={`p-2 rounded-[10px] border text-left cursor-pointer opacity-80 hover:opacity-100 ${
-                                cliPreset === cli.id
-                                  ? 'border-gray-900 bg-gray-50'
-                                  : 'border-[var(--ao-border-edge)] bg-white'
-                              }`}
-                            >
-                              <div className="flex items-center justify-between text-[11px] font-medium text-gray-800">
-                                <span className="truncate">{cli.name}</span>
-                                <span className="text-[9.5px] text-gray-400 shrink-0">未安装</span>
-                              </div>
-                              <div className="text-[10px] text-gray-400 font-mono truncate mt-0.5">
-                                {cli.command}
-                              </div>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Active CLI Description / Hint */}
+                  {/* Active CLI Description */}
                   {activeCliInfo && (
                     <div className="text-[11px] text-gray-600 bg-black/[0.025] border border-[var(--ao-border-subtle)] rounded-xl px-3 py-2">
                       {activeCliInfo.description}
@@ -1024,6 +1008,21 @@ export const AssetsZoneView: React.FC = () => {
                     </div>
                   )}
 
+                  {/* Visual Model Selector (Live + Curated + Search + Tier Filter) */}
+                  {cliPreset !== 'custom' && (
+                    <VisualModelPicker
+                      mode="cli"
+                      presetId={cliPreset}
+                      selectedModel={model}
+                      onSelectModel={setModel}
+                      models={activeCliModels}
+                      source={modelsSource}
+                      loading={loadingModels}
+                      authWarning={modelsAuthWarning}
+                      onRefresh={() => void handleRefreshCliModels()}
+                    />
+                  )}
+
                   {/* Permission Mode Selector */}
                   {(activeCliInfo?.supportsPermissions || cliPreset === 'custom') && (
                     <div className="space-y-1.5">
@@ -1054,7 +1053,7 @@ export const AssetsZoneView: React.FC = () => {
                     </div>
                   )}
 
-                  {/* Command, Workspace Dir & Model */}
+                  {/* Command & Workspace Dir */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-[11px] font-medium text-gray-600 mb-1">
@@ -1080,40 +1079,6 @@ export const AssetsZoneView: React.FC = () => {
                         className="w-full px-3 py-2 text-xs font-mono border border-[var(--ao-border-edge)] bg-white rounded-xl"
                       />
                     </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-medium text-gray-600 mb-1">
-                      指定模型（可选，支持快捷选择）
-                    </label>
-                    <input
-                      type="text"
-                      value={model}
-                      onChange={(e) => setModel(e.target.value)}
-                      placeholder="留空则使用该 CLI 默认模型"
-                      className="w-full px-3 py-2 text-xs font-mono border border-[var(--ao-border-edge)] bg-white rounded-xl"
-                    />
-                    {(activeCliInfo?.models?.length || activeCliInfo?.suggestedModels?.length) ? (
-                      <div className="flex flex-wrap gap-1.5 mt-1.5">
-                        {(activeCliInfo.models?.length
-                          ? activeCliInfo.models
-                          : activeCliInfo.suggestedModels || []
-                        ).map((m) => (
-                          <button
-                            key={m}
-                            type="button"
-                            onClick={() => setModel(m)}
-                            className={`text-[10.5px] px-2 py-0.5 rounded-md border font-mono cursor-pointer ${
-                              model === m
-                                ? 'bg-gray-900 text-white border-gray-900'
-                                : 'bg-white text-gray-600 border-[var(--ao-border-edge)] hover:bg-gray-50'
-                            }`}
-                          >
-                            {m}
-                          </button>
-                        ))}
-                      </div>
-                    ) : null}
                   </div>
 
                   {/* Collapsible Advanced CLI Options */}
@@ -1184,23 +1149,20 @@ export const AssetsZoneView: React.FC = () => {
               )}
 
               {kind === 'api' && (
-                <div className="space-y-3 pt-2">
-                  <div className="flex flex-wrap gap-1.5">
-                    {API_PRESETS.map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => selectApiPreset(p)}
-                        className={`px-2.5 py-1 rounded-[8px] border text-xs font-medium cursor-pointer ${
-                          apiPresetId === p.id
-                            ? 'bg-indigo-600 border-indigo-600 text-white'
-                            : 'bg-white border-[var(--ao-border-edge)] text-gray-700'
-                        }`}
-                      >
-                        {p.label}
-                      </button>
-                    ))}
-                  </div>
+                <div className="space-y-3 pt-1">
+                  <VisualApiProviderGallery
+                    selectedProviderId={apiPresetId}
+                    providerKeys={providerKeys}
+                    onSelectProvider={selectApiProviderCard}
+                  />
+                  <VisualModelPicker
+                    mode="api"
+                    presetId={apiPresetId}
+                    selectedModel={model}
+                    onSelectModel={setModel}
+                    models={activeApiCard.models}
+                    source="catalog"
+                  />
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-[11px] font-medium text-gray-600 mb-1">Base URL</label>
@@ -1212,32 +1174,23 @@ export const AssetsZoneView: React.FC = () => {
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-medium text-gray-600 mb-1">模型名</label>
+                      <label className="block text-[11px] font-medium text-gray-600 mb-1">
+                        专属 API Key（可选，留空则回退公共密钥池{' '}
+                        {providerKeys.find((k) => k.provider === apiPresetId)?.hasKey ? '· 已配置服务商Key' : ''}
+                        ）
+                      </label>
                       <input
-                        type="text"
-                        value={model}
-                        onChange={(e) => setModel(e.target.value)}
+                        type="password"
+                        value={apiKey}
+                        onChange={(e) => setApiKey(e.target.value)}
+                        placeholder={
+                          studioMode === 'edit' && editingAgent?.config_summary.hasApiKey
+                            ? `已保存 (${editingAgent.config_summary.apiKeyPreview})，留空保留不变`
+                            : 'sk-...'
+                        }
                         className="w-full px-3 py-2 text-xs font-mono border border-[var(--ao-border-edge)] bg-white rounded-xl"
                       />
                     </div>
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-medium text-gray-600 mb-1">
-                      专属 API Key（可选，留空则回退公共密钥池{' '}
-                      {providerKeys.find((k) => k.provider === apiPresetId)?.hasKey ? '· 已配置服务商Key' : ''}
-                      ）
-                    </label>
-                    <input
-                      type="password"
-                      value={apiKey}
-                      onChange={(e) => setApiKey(e.target.value)}
-                      placeholder={
-                        studioMode === 'edit' && editingAgent?.config_summary.hasApiKey
-                          ? `已保存 (${editingAgent.config_summary.apiKeyPreview})，留空保留不变`
-                          : 'sk-...'
-                      }
-                      className="w-full px-3 py-2 text-xs font-mono border border-[var(--ao-border-edge)] bg-white rounded-xl"
-                    />
                   </div>
                 </div>
               )}

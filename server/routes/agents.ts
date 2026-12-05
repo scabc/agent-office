@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import type { AdapterType, AgentConfig, AgentStatus } from '../../shared/types.ts';
+import { probeCliModels } from '../adapters/cliModels.ts';
 import { discoverLocalClis } from '../adapters/discover.ts';
 import { getAdapter } from '../adapters/index.ts';
 import type { AgentInternal, OfficeRepo } from '../db/repo.ts';
@@ -19,6 +20,16 @@ export function createAgentsRouter(
     const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
     const clis = await discoverLocalClis(overrides, { forceRefresh });
     res.json({ clis });
+  });
+
+  router.get('/adapters/models', async (req, res) => {
+    const preset = String(req.query.preset || '').trim();
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const result = await probeCliModels(preset, {
+      overrides: repo.getSettings().cliPathOverrides,
+      forceRefresh,
+    });
+    res.json(result);
   });
 
   router.post('/agents/test', async (req, res) => {

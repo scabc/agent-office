@@ -10,6 +10,7 @@ import type {
   BackupFileInfo,
   BrainCliPreset,
   BrainSource,
+  CliModelsResponse,
   CliPermissionMode,
   Department,
   DiscoveredCli,
@@ -77,6 +78,10 @@ export const api = {
   getBootstrap: () => request<OfficeSnapshot>('/api/bootstrap'),
   discoverClis: (refresh = false) =>
     request<{ clis: DiscoveredCli[] }>(`/api/adapters/discover${refresh ? '?refresh=1' : ''}`),
+  listCliModels: (preset: string, refresh = false) =>
+    request<CliModelsResponse>(
+      `/api/adapters/models?preset=${encodeURIComponent(preset)}${refresh ? '&refresh=1' : ''}`,
+    ),
 
   // Settings & Provider Secrets
   getSettings: () => request<{ settings: OfficeSettings }>('/api/settings'),
