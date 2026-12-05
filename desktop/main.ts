@@ -3,6 +3,7 @@ import {
   BrowserWindow,
   clipboard,
   dialog,
+  ipcMain,
   Menu,
   nativeImage,
   shell,
@@ -38,15 +39,15 @@ function resolveClientDistDir(): string {
 }
 
 function resolveTrayIconPath(): string {
-  const candidates = app.isPackaged
-    ? [
-        path.join(process.resourcesPath, 'icons', 'trayTemplate.png'),
-        path.join(process.resourcesPath, 'icons', 'trayTemplate@2x.png'),
-      ]
-    : [
-        path.resolve(__dirname, '../../build-assets/trayTemplate.png'),
-        path.resolve(__dirname, '../../build-assets/trayTemplate@2x.png'),
-      ];
+  const isDarwin = process.platform === 'darwin';
+  const names = isDarwin
+    ? ['trayTemplate.png', 'trayTemplate@2x.png']
+    : ['icon.png', 'trayTemplate@2x.png', 'trayTemplate.png'];
+  const candidates = names.map((name) =>
+    app.isPackaged
+      ? path.join(process.resourcesPath, 'icons', name)
+      : path.resolve(__dirname, '../../build-assets', name),
+  );
   for (const p of candidates) {
     if (fs.existsSync(p)) return p;
   }
@@ -353,6 +354,21 @@ app
     }
 
     const serverUrl = `http://127.0.0.1:${inst.port}`;
+    ipcMain.removeHandler('ao:pick-directory');
+    ipcMain.handle('ao:pick-directory', async (event) => {
+      if (!isSameOriginUrl(event.senderFrame?.url || '', serverUrl)) {
+        return null;
+      }
+      const openOpts: Electron.OpenDialogOptions = {
+        properties: ['openDirectory', 'createDirectory'],
+      };
+      const res =
+        mainWindow && !mainWindow.isDestroyed()
+          ? await dialog.showOpenDialog(mainWindow, openOpts)
+          : await dialog.showOpenDialog(openOpts);
+      if (res.canceled || res.filePaths.length === 0) return null;
+      return res.filePaths[0];
+    });
     buildAppMenu(serverUrl);
     mainWindow = createMainWindow(serverUrl);
     createTray(serverUrl, inst.port, inst.dataDir);

@@ -226,6 +226,8 @@ export const AssetsZoneView: React.FC = () => {
   const [memCategoryFilter, setMemCategoryFilter] = useState<MemoryCategory | 'all'>('all');
   const [memPinnedOnly, setMemPinnedOnly] = useState(false);
   const [newMemScope, setNewMemScope] = useState<MemoryScope>('company');
+  const [newMemDeptId, setNewMemDeptId] = useState<string>('');
+  const [newMemAgentId, setNewMemAgentId] = useState<string>('');
   const [newMemCat, setNewMemCat] = useState<MemoryCategory>('guideline');
   const [newMemContent, setNewMemContent] = useState('');
   const [extractingMem, setExtractingMem] = useState(false);
@@ -584,8 +586,14 @@ export const AssetsZoneView: React.FC = () => {
     e.preventDefault();
     if (!newMemContent.trim()) return;
     try {
+      const targetDeptId =
+        newMemScope === 'department' ? newMemDeptId || departments[0]?.id || null : null;
+      const targetAgentId =
+        newMemScope === 'agent' ? newMemAgentId || agents[0]?.id || null : null;
       await api.createMemory({
         scope: newMemScope,
+        department_id: targetDeptId,
+        agent_id: targetAgentId,
         category: newMemCat,
         content: newMemContent.trim(),
         pinned: true,
@@ -1096,7 +1104,7 @@ export const AssetsZoneView: React.FC = () => {
                         type="text"
                         value={workingDir}
                         onChange={(e) => setWorkingDir(e.target.value)}
-                        placeholder="/Users/chenlong/project（留空用默认目录）"
+                        placeholder="/path/to/your/project（留空用默认目录）"
                         className="w-full px-3 py-2 text-xs font-mono border border-[var(--ao-border-edge)] bg-white rounded-xl"
                       />
                     </div>
@@ -1486,13 +1494,52 @@ export const AssetsZoneView: React.FC = () => {
                 <div className="flex items-center gap-2">
                   <select
                     value={newMemScope}
-                    onChange={(e) => setNewMemScope(e.target.value as MemoryScope)}
+                    onChange={(e) => {
+                      const next = e.target.value as MemoryScope;
+                      setNewMemScope(next);
+                      if (next === 'department' && !newMemDeptId && departments[0]) {
+                        setNewMemDeptId(departments[0].id);
+                      } else if (next === 'agent' && !newMemAgentId && agents[0]) {
+                        setNewMemAgentId(agents[0].id);
+                      }
+                    }}
                     className="px-2.5 py-1.5 text-xs border border-[var(--ao-border-edge)] bg-white rounded-lg"
                   >
                     <option value="company">全员共享</option>
                     <option value="department">部门级</option>
                     <option value="agent">个人级</option>
                   </select>
+                  {newMemScope === 'department' && (
+                    <select
+                      value={newMemDeptId || departments[0]?.id || ''}
+                      onChange={(e) => setNewMemDeptId(e.target.value)}
+                      className="px-2.5 py-1.5 text-xs border border-[var(--ao-border-edge)] bg-white rounded-lg"
+                    >
+                      {departments.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {newMemScope === 'agent' && (
+                    <select
+                      value={newMemAgentId || agents[0]?.id || ''}
+                      onChange={(e) => setNewMemAgentId(e.target.value)}
+                      disabled={agents.length === 0}
+                      className="px-2.5 py-1.5 text-xs border border-[var(--ao-border-edge)] bg-white rounded-lg"
+                    >
+                      {agents.length === 0 ? (
+                        <option value="">暂无成员</option>
+                      ) : (
+                        agents.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            @{a.name}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  )}
                   <select
                     value={newMemCat}
                     onChange={(e) => setNewMemCat(e.target.value as MemoryCategory)}
@@ -1533,6 +1580,16 @@ export const AssetsZoneView: React.FC = () => {
                         <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-black/[0.05] text-gray-700 font-medium">
                           {CAT_LABEL[mem.category]}
                         </span>
+                        {mem.scope === 'department' && (
+                          <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 font-medium">
+                            {deptMap.get(mem.department_id || '')?.name || '部门'}
+                          </span>
+                        )}
+                        {mem.scope === 'agent' && (
+                          <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-violet-50 text-violet-700 font-medium">
+                            @{agents.find((a) => a.id === mem.agent_id)?.name || '成员'}
+                          </span>
+                        )}
                         {mem.pinned && (
                           <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-medium">
                             已注入全员上下文

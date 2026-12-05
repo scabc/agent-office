@@ -674,7 +674,7 @@ export const AgentInspectorDrawer: React.FC = () => {
                       type="text"
                       value={dirInput}
                       onChange={(e) => setDirInput(e.target.value)}
-                      placeholder="/Users/chenlong/project（留空用默认）"
+                      placeholder="/path/to/your/project（留空用默认）"
                       className="flex-1 min-w-0 h-7 px-2 text-[11px] font-mono rounded-lg border border-gray-200 bg-white"
                     />
                     <button

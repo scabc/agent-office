@@ -1,3 +1,4 @@
+import type { SystemCapabilitiesResponse } from '@shared/extensions';
 import type {
   AdapterType,
   AgentConfig,
@@ -265,6 +266,8 @@ export const api = {
   // Shared Memories
   createMemory: (body: {
     scope?: 'company' | 'department' | 'agent';
+    department_id?: string | null;
+    agent_id?: string | null;
     category?: MemoryCategory;
     content: string;
     pinned?: boolean;
@@ -272,7 +275,12 @@ export const api = {
   }) => request<{ memory: MemoryItem }>('/api/memories', { method: 'POST', body: JSON.stringify(body) }),
   updateMemory: (
     id: string,
-    body: Partial<{ content: string; category: MemoryCategory; pinned: boolean }>,
+    body: Partial<{
+      content: string;
+      category: MemoryCategory;
+      pinned: boolean;
+      superseded_by: string | null;
+    }>,
   ) => request<{ memory: MemoryItem }>(`/api/memories/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteMemory: (id: string) => request<{ ok: boolean }>(`/api/memories/${id}`, { method: 'DELETE' }),
   extractMemories: (roomId?: string) =>
@@ -345,4 +353,30 @@ export const api = {
   getSystemInfo: () => request<SystemInfo>('/api/system'),
   getSystemLogs: (limit = 200) =>
     request<{ logs: LogEntry[] }>(`/api/system/logs?limit=${limit}`),
+
+  // Capabilities & Extension SPI
+  getCapabilities: () => request<SystemCapabilitiesResponse>('/api/capabilities'),
+  getExtensions: () =>
+    request<{
+      apiVersion: number;
+      extensions: SystemCapabilitiesResponse['extensions'];
+      reservedSlots: SystemCapabilitiesResponse['reservedSlots'];
+    }>('/api/extensions'),
+  getExtensionKv: (namespace: string) =>
+    request<{ namespace: string; items: Array<{ key: string; value: unknown; updated_at: string }> }>(
+      `/api/extensions/kv/${encodeURIComponent(namespace)}`,
+    ),
+  setExtensionKv: (namespace: string, key: string, value: unknown) =>
+    request<{ namespace: string; item: { key: string; value: unknown; updated_at: string } }>(
+      `/api/extensions/kv/${encodeURIComponent(namespace)}/${encodeURIComponent(key)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ value }),
+      },
+    ),
+  deleteExtensionKv: (namespace: string, key: string) =>
+    request<{ ok: boolean }>(
+      `/api/extensions/kv/${encodeURIComponent(namespace)}/${encodeURIComponent(key)}`,
+      { method: 'DELETE' },
+    ),
 };

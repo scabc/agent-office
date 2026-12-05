@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { ApprovalRequest, Message, MessageMetadata } from '../../shared/types.ts';
+import type { ApprovalRequest, Message, MessageMetadata, OfficeSettings } from '../../shared/types.ts';
 import type { ProposedAction } from '../adapters/base.ts';
 import type { AgentInternal, OfficeRepo } from '../db/repo.ts';
 import { getOfficeActionDefinition } from './actions.ts';
@@ -9,11 +9,28 @@ import type { EventLogger } from './logger.ts';
 export class ApprovalNotFoundError extends Error {}
 export class ApprovalConflictError extends Error {}
 
+export interface ApprovalCheckResult {
+  required: boolean;
+  category: 'spend' | 'irreversible';
+  estimatedCost: number;
+  title: string;
+  budgetExceeded?: boolean;
+  reason?: string;
+}
+
+export type PolicyRuleEvaluator = (ctx: {
+  proposed: ProposedAction;
+  agent?: AgentInternal;
+  settings: OfficeSettings;
+  defaultCheck: ApprovalCheckResult;
+}) => Partial<ApprovalCheckResult> | null | undefined;
+
 export class PolicyGate {
   private repo: OfficeRepo;
   private hub: OfficeHub;
   private dataDir: string;
   private logger?: EventLogger;
+  private policyRules = new Map<string, PolicyRuleEvaluator>();
 
   constructor(repo: OfficeRepo, hub: OfficeHub, dataDir: string, logger?: EventLogger) {
     this.repo = repo;
@@ -22,16 +39,24 @@ export class PolicyGate {
     this.logger = logger;
   }
 
+  registerPolicyRule(id: string, evaluator: PolicyRuleEvaluator): () => void {
+    const cleanId = id.trim();
+    if (!cleanId) throw new Error('PolicyRule id 不能为空');
+    const previous = this.policyRules.get(cleanId);
+    this.policyRules.set(cleanId, evaluator);
+    return () => {
+      if (previous) {
+        this.policyRules.set(cleanId, previous);
+      } else {
+        this.policyRules.delete(cleanId);
+      }
+    };
+  }
+
   requiresApproval(
     proposed: ProposedAction,
     agent?: AgentInternal,
-  ): {
-    required: boolean;
-    category: 'spend' | 'irreversible';
-    estimatedCost: number;
-    title: string;
-    budgetExceeded?: boolean;
-  } {
+  ): ApprovalCheckResult {
     const def = getOfficeActionDefinition(proposed.actionName);
     const estimatedCost =
       typeof proposed.estimatedCost === 'number' && !Number.isNaN(proposed.estimatedCost)
@@ -70,13 +95,68 @@ export class PolicyGate {
     );
     const required = actionRequired || spendRequired || budgetExceeded;
 
-    return {
+    let result: ApprovalCheckResult = {
       required,
       category,
       estimatedCost,
       title,
       budgetExceeded,
     };
+
+    if (this.policyRules.size > 0) {
+      for (const [ruleId, evaluator] of this.policyRules.entries()) {
+        try {
+          const override = evaluator({
+            proposed,
+            agent,
+            settings,
+            defaultCheck: result,
+          });
+          if (!override || typeof override !== 'object') continue;
+          const nextCost =
+            typeof override.estimatedCost === 'number' &&
+            Number.isFinite(override.estimatedCost) &&
+            override.estimatedCost >= 0
+              ? override.estimatedCost
+              : result.estimatedCost;
+          const nextBudgetExceeded = Boolean(
+            result.budgetExceeded ||
+              override.budgetExceeded ||
+              (agent && nextCost > 0 && agent.quota_used + nextCost > agent.quota_limit),
+          );
+          const spendOverrideRequired = Boolean(
+            nextCost > 0 &&
+              settings.requireApprovalFor.spend &&
+              nextCost > settings.spendApprovalThreshold,
+          );
+          result = {
+            required: result.required || Boolean(override.required) || nextBudgetExceeded || spendOverrideRequired,
+            category:
+              override.category === 'spend' || override.category === 'irreversible'
+                ? override.category
+                : result.category,
+            estimatedCost: nextCost,
+            title:
+              typeof override.title === 'string' && override.title.trim()
+                ? override.title.trim()
+                : result.title,
+            budgetExceeded: nextBudgetExceeded,
+            reason:
+              typeof override.reason === 'string' && override.reason.trim()
+                ? override.reason.trim()
+                : result.reason,
+          };
+        } catch (err) {
+          this.logger?.log(
+            'policy.rule_error',
+            { ruleId, error: (err as Error).message },
+            'warn',
+          );
+        }
+      }
+    }
+
+    return result;
   }
 
   async executeWithoutApproval(input: {

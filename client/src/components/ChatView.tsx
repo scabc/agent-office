@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow';
 import type { AgentPublic, AttachmentRef, Department, Discussion, Message } from '@shared/types';
 import { api } from '../api/client';
+import { getRegisteredUiSlashCommands } from '../extensions/registry';
 import { useOfficeStore, type StreamingBuffer } from '../store/useOfficeStore';
 import { AvatarBadge } from './AvatarBadge';
 import { DiscussionCollapseCard } from './DiscussionCollapseCard';
@@ -182,7 +183,9 @@ const ChatComposer: React.FC<{
   const slashMatches = useMemo(() => {
     if (!composerDraft.startsWith('/') || composerDraft.includes(' ')) return [];
     const q = composerDraft.toLowerCase();
-    return SLASH_COMMANDS.filter((c) => c.cmd.toLowerCase().startsWith(q));
+    const extCmds = getRegisteredUiSlashCommands();
+    const merged = extCmds.length > 0 ? [...SLASH_COMMANDS, ...extCmds] : SLASH_COMMANDS;
+    return merged.filter((c) => c.cmd.toLowerCase().startsWith(q));
   }, [composerDraft]);
 
   const mentionCandidates = useMemo(() => {
@@ -674,15 +677,22 @@ export const ChatView: React.FC = React.memo(() => {
             >
               返回主办公室
             </button>
-            <button
-              type="button"
-              disabled={concludingMeeting}
-              onClick={() => void handleConcludeMeeting()}
-              className="inline-flex items-center gap-1 h-7 px-3 rounded-[9px] bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-medium cursor-pointer shrink-0 disabled:opacity-50"
-            >
-              <CheckIcon size={13} />
-              <span>{concludingMeeting ? '总结汇报中…' : '结会并汇报主房间'}</span>
-            </button>
+            {activeRoom.status === 'archived' ? (
+              <span className="inline-flex items-center gap-1 h-7 px-2.5 rounded-[9px] bg-sky-100/80 text-sky-700 text-[11px] font-medium shrink-0">
+                <CheckIcon size={12} />
+                <span>已结会归档</span>
+              </span>
+            ) : (
+              <button
+                type="button"
+                disabled={concludingMeeting}
+                onClick={() => void handleConcludeMeeting()}
+                className="inline-flex items-center gap-1 h-7 px-3 rounded-[9px] bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-medium cursor-pointer shrink-0 disabled:opacity-50"
+              >
+                <CheckIcon size={13} />
+                <span>{concludingMeeting ? '总结汇报中…' : '结会并汇报主房间'}</span>
+              </button>
+            )}
           </div>
         </div>
       )}

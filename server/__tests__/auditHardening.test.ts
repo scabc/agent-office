@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import type { MemoryItem, Message, Room, TaskItem } from '../../shared/types.ts';
 import { LocalCliAdapter } from '../adapters/localCli.ts';
+import { CURRENT_SCHEMA_VERSION } from '../db/schema.ts';
 import { SecretsStore } from '../db/secrets.ts';
 import { OFFICE_ACTIONS } from '../engine/actions.ts';
 import { createAppServer } from '../index.ts';
@@ -635,7 +636,7 @@ describe('Codex audit security & architecture hardening', () => {
       body: JSON.stringify({ filename: backup.filename }),
     });
     expect(restoreRes.status).toBe(200);
-    expect(app.repo.getSchemaVersion()).toBe(5);
+    expect(app.repo.getSchemaVersion()).toBe(CURRENT_SCHEMA_VERSION);
     expect(app.repo.getTask(task.id)?.status).toBe('review');
   });
 });

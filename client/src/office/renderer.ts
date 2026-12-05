@@ -9,6 +9,7 @@ import {
   type ZoneLayout,
 } from './layout';
 import { tileKey } from './pathfinding';
+import { hasSceneOverlayHooks, runSceneOverlayHooks } from './sceneExtensions';
 import {
   CHAR_SCRATCH_FRAMES,
   CHAR_STRETCH_FRAMES,
@@ -1261,5 +1262,9 @@ export function renderOfficeScene(
         { alpha: (1 - t) * 0.85 },
       );
     }
+  }
+
+  if (hasSceneOverlayHooks()) {
+    runSceneOverlayHooks({ ctx, layout, engine, selection, nowMs });
   }
 }

@@ -4,7 +4,7 @@ import { plainRow, plainRows } from './client.ts';
 import { defaultBaseUrlForAdapter, isSafeStoredKeyTargetUrl, type SecretsStore } from './secrets.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
 
-export const CURRENT_SCHEMA_VERSION = 5;
+export const CURRENT_SCHEMA_VERSION = 6;
 
 function ensureColumn(db: DatabaseSync, table: string, column: string, ddlType: string): void {
   const cols = plainRows<{ name: string }>(db.prepare(`PRAGMA table_info(${table})`).all());
@@ -165,6 +165,14 @@ export function initSchemaAndSeed(db: DatabaseSync, secrets?: SecretsStore): voi
       updated_at TEXT NOT NULL,
       PRIMARY KEY (room_id, agent_id)
     );
+
+    CREATE TABLE IF NOT EXISTS extension_kv (
+      namespace TEXT NOT NULL,
+      key TEXT NOT NULL,
+      value_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (namespace, key)
+    );
   `);
 
   // Idempotent column migrations for existing v3 databases
@@ -183,6 +191,7 @@ export function initSchemaAndSeed(db: DatabaseSync, secrets?: SecretsStore): voi
   upsertVersion.run(3, 'memories_tasks_rooms_and_brain', now);
   upsertVersion.run(4, 'durable_runs_and_auditable_memory', now);
   upsertVersion.run(5, 'cli_session_persistence', now);
+  upsertVersion.run(6, 'extension_kv_and_capability_spi', now);
 
   // Seed default rooms and departments if empty
   const countRow = plainRow<{ cnt: number }>(
@@ -198,7 +207,7 @@ export function initSchemaAndSeed(db: DatabaseSync, secrets?: SecretsStore): voi
       '玻璃会议室 A',
       'meeting',
       'room-main',
-      'v2 分房协作预留（当前空闲）',
+      '玻璃会议室（当前空闲）',
       'idle',
       now,
     );

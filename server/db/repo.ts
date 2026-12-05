@@ -399,6 +399,7 @@ export class OfficeRepo {
 
   wipeAndReset(): void {
     this.db.exec(`
+      DELETE FROM extension_kv;
       DELETE FROM cli_sessions;
       DELETE FROM approval_requests;
       DELETE FROM tasks;
@@ -1316,17 +1317,22 @@ export class OfficeRepo {
 
   updateMemory(
     id: string,
-    patch: Partial<{ content: string; category: MemoryCategory; pinned: boolean }>,
+    patch: Partial<{ content: string; category: MemoryCategory; pinned: boolean; superseded_by: string | null }>,
   ): MemoryItem | undefined {
     const existing = this.getMemory(id);
     if (!existing) return undefined;
     const now = new Date().toISOString();
+    const nextSupersededBy =
+      patch.superseded_by !== undefined ? patch.superseded_by : (existing.superseded_by ?? null);
     this.db
-      .prepare('UPDATE memories SET content = ?, category = ?, pinned = ?, updated_at = ? WHERE id = ?')
+      .prepare(
+        'UPDATE memories SET content = ?, category = ?, pinned = ?, superseded_by = ?, updated_at = ? WHERE id = ?',
+      )
       .run(
         patch.content?.trim() ?? existing.content,
         patch.category ?? existing.category,
         patch.pinned !== undefined ? (patch.pinned ? 1 : 0) : existing.pinned ? 1 : 0,
+        nextSupersededBy,
         now,
         id,
       );
@@ -1404,5 +1410,58 @@ export class OfficeRepo {
   clearAllCliSessionsForRoom(roomId: string): number {
     const res = this.db.prepare('DELETE FROM cli_sessions WHERE room_id = ?').run(roomId);
     return Number(res.changes);
+  }
+
+  getExtensionValue<T = unknown>(
+    namespace: string,
+    key: string,
+  ): { key: string; value: T; updated_at: string } | undefined {
+    const row = plainRow<{ key: string; value_json: string; updated_at: string }>(
+      this.stmt('SELECT key, value_json, updated_at FROM extension_kv WHERE namespace = ? AND key = ?').get(
+        namespace,
+        key,
+      ),
+    );
+    if (!row) return undefined;
+    return {
+      key: row.key,
+      value: safeParseJson<T>(row.value_json, null as T),
+      updated_at: row.updated_at,
+    };
+  }
+
+  setExtensionValue<T = unknown>(
+    namespace: string,
+    key: string,
+    value: T,
+  ): { key: string; value: T; updated_at: string } {
+    const now = new Date().toISOString();
+    const serialized = JSON.stringify(value === undefined ? null : value);
+    this.stmt(
+      `INSERT INTO extension_kv (namespace, key, value_json, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(namespace, key) DO UPDATE SET
+         value_json = excluded.value_json,
+         updated_at = excluded.updated_at`,
+    ).run(namespace, key, serialized, now);
+    return { key, value, updated_at: now };
+  }
+
+  deleteExtensionValue(namespace: string, key: string): boolean {
+    const res = this.stmt('DELETE FROM extension_kv WHERE namespace = ? AND key = ?').run(namespace, key);
+    return Number(res.changes) > 0;
+  }
+
+  listExtensionValues(namespace: string): Array<{ key: string; value: unknown; updated_at: string }> {
+    const rows = plainRows<{ key: string; value_json: string; updated_at: string }>(
+      this.stmt(
+        'SELECT key, value_json, updated_at FROM extension_kv WHERE namespace = ? ORDER BY updated_at DESC, key ASC',
+      ).all(namespace),
+    );
+    return rows.map((r) => ({
+      key: r.key,
+      value: safeParseJson<unknown>(r.value_json, null),
+      updated_at: r.updated_at,
+    }));
   }
 }

@@ -209,6 +209,7 @@ export interface MessageMetadata {
   cliResumed?: boolean;
   durationMs?: number;
   cliDiagnostic?: CliDiagnosticMeta;
+  extensions?: Record<string, unknown>;
 }
 
 export type TaskStatus = 'todo' | 'in_progress' | 'review' | 'done';
@@ -472,4 +473,14 @@ export type WSEvent =
   | { type: 'task:deleted'; payload: { id: string } }
   | { type: 'memory:created'; payload: MemoryItem }
   | { type: 'memory:updated'; payload: MemoryItem }
-  | { type: 'memory:deleted'; payload: { id: string } };
+  | { type: 'memory:deleted'; payload: { id: string } }
+  | {
+      type: 'extension:event';
+      payload: {
+        extensionId: string;
+        eventName: string;
+        roomId?: string | null;
+        data: Record<string, unknown>;
+        ts: string;
+      };
+    };

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import type { ActionDescriptor } from '../../shared/extensions.ts';
 import type { ApprovalCategory } from '../../shared/types.ts';
 
 export interface OfficeActionContext {
@@ -17,6 +18,7 @@ export interface OfficeActionDefinition {
   category: ApprovalCategory;
   reversible: boolean;
   defaultCost: number;
+  simulated?: boolean;
   parametersSchema: {
     type: 'object';
     properties: Record<string, { type: string; description: string }>;
@@ -43,6 +45,7 @@ export const OFFICE_ACTIONS: Record<string, OfficeActionDefinition> = {
     category: 'spend',
     reversible: false,
     defaultCost: 3.5,
+    simulated: true,
     parametersSchema: {
       type: 'object',
       properties: {
@@ -81,6 +84,7 @@ export const OFFICE_ACTIONS: Record<string, OfficeActionDefinition> = {
     category: 'spend',
     reversible: false,
     defaultCost: 1.2,
+    simulated: true,
     parametersSchema: {
       type: 'object',
       properties: {
@@ -117,6 +121,7 @@ export const OFFICE_ACTIONS: Record<string, OfficeActionDefinition> = {
     category: 'irreversible',
     reversible: false,
     defaultCost: 0,
+    simulated: true,
     parametersSchema: {
       type: 'object',
       properties: {
@@ -154,6 +159,7 @@ export const OFFICE_ACTIONS: Record<string, OfficeActionDefinition> = {
     category: 'irreversible',
     reversible: false,
     defaultCost: 0,
+    simulated: true,
     parametersSchema: {
       type: 'object',
       properties: {
@@ -191,6 +197,7 @@ export const OFFICE_ACTIONS: Record<string, OfficeActionDefinition> = {
     category: 'irreversible',
     reversible: false,
     defaultCost: 0,
+    simulated: true,
     parametersSchema: {
       type: 'object',
       properties: {
@@ -221,6 +228,52 @@ export const OFFICE_ACTIONS: Record<string, OfficeActionDefinition> = {
   },
 };
 
+export const BUILTIN_ACTION_NAMES: ReadonlySet<string> = new Set(Object.keys(OFFICE_ACTIONS));
+
 export function getOfficeActionDefinition(name: string): OfficeActionDefinition | undefined {
   return OFFICE_ACTIONS[name];
+}
+
+export function registerOfficeAction(def: OfficeActionDefinition): () => void {
+  const name = def.name.trim();
+  if (!name) {
+    throw new Error('Action name 不能为空');
+  }
+  const previous = OFFICE_ACTIONS[name];
+  OFFICE_ACTIONS[name] = { ...def, name };
+
+  let disposed = false;
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    if (previous) {
+      OFFICE_ACTIONS[name] = previous;
+    } else {
+      delete OFFICE_ACTIONS[name];
+    }
+  };
+}
+
+export function unregisterOfficeAction(name: string): boolean {
+  if (BUILTIN_ACTION_NAMES.has(name)) return false;
+  if (!(name in OFFICE_ACTIONS)) return false;
+  delete OFFICE_ACTIONS[name];
+  return true;
+}
+
+export function listOfficeActions(): OfficeActionDefinition[] {
+  return Object.values(OFFICE_ACTIONS);
+}
+
+export function listActionDescriptors(): ActionDescriptor[] {
+  return Object.values(OFFICE_ACTIONS).map((act) => ({
+    name: act.name,
+    title: act.title,
+    category: act.category,
+    reversible: act.reversible,
+    defaultCost: act.defaultCost,
+    builtin: BUILTIN_ACTION_NAMES.has(act.name),
+    simulated: Boolean(act.simulated),
+    description: act.description,
+  }));
 }

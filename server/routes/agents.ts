@@ -4,7 +4,7 @@ import type { AdapterType, AgentConfig, AgentStatus } from '../../shared/types.t
 import { getCliDriverSpec } from '../adapters/cliDrivers.ts';
 import { probeCliModels } from '../adapters/cliModels.ts';
 import { discoverLocalClis } from '../adapters/discover.ts';
-import { getAdapter } from '../adapters/index.ts';
+import { getAdapter, hasAdapter } from '../adapters/index.ts';
 import type { AgentInternal, OfficeRepo } from '../db/repo.ts';
 import { inferProviderId, isSafeStoredKeyTargetUrl, PROVIDER_META } from '../db/secrets.ts';
 import type { OfficeHub } from '../engine/hub.ts';
@@ -104,6 +104,10 @@ export function createAgentsRouter(
       res.status(400).json({ ok: false, message: '缺少适配器类型' });
       return;
     }
+    if (!hasAdapter(adapter_type)) {
+      res.status(400).json({ ok: false, message: `不支持的适配器类型：${adapter_type}` });
+      return;
+    }
     const adapter = getAdapter(adapter_type);
     const hasExplicitKey = Boolean(config?.apiKey?.trim());
     const inferredProv = inferProviderId(adapter_type, config?.baseUrl);
@@ -185,6 +189,10 @@ export function createAgentsRouter(
       res.status(400).json({ error: '请选择适配器类型' });
       return;
     }
+    if (!hasAdapter(adapter_type)) {
+      res.status(400).json({ error: `不支持的适配器类型：${adapter_type}` });
+      return;
+    }
 
     const defaultQuota = repo.getSettings().defaultQuotaLimit;
     const created = repo.createAgent({
@@ -212,6 +220,10 @@ export function createAgentsRouter(
         status?: AgentStatus;
         quota_limit?: number;
       };
+    if (adapter_type !== undefined && !hasAdapter(adapter_type)) {
+      res.status(400).json({ error: `不支持的适配器类型：${adapter_type}` });
+      return;
+    }
     if (department_id !== undefined && !repo.getDepartmentById(department_id)) {
       res.status(400).json({ error: '目标部门不存在' });
       return;

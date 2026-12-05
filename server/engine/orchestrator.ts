@@ -4,6 +4,7 @@ import { getAdapter } from '../adapters/index.ts';
 import { CliExecutionError } from '../adapters/localCli.ts';
 import type { AgentInternal, OfficeRepo } from '../db/repo.ts';
 import { BrainEngine } from './brain.ts';
+import type { ExtensionHost } from './extensions.ts';
 import type { OfficeHub } from './hub.ts';
 import type { EventLogger } from './logger.ts';
 import type { PolicyGate } from './policyGate.ts';
@@ -39,6 +40,7 @@ export class Orchestrator {
   private logger?: EventLogger;
   private brain: BrainEngine;
   private uploads?: UploadManager;
+  private extensions?: ExtensionHost;
   private activeDiscussions = new Map<string, AbortController>();
   private activeFlows = new Set<AbortController>();
   private activePromises = new Set<Promise<unknown>>();
@@ -59,6 +61,7 @@ export class Orchestrator {
     logger?: EventLogger,
     brain?: BrainEngine,
     uploads?: UploadManager,
+    extensions?: ExtensionHost,
   ) {
     this.repo = repo;
     this.hub = hub;
@@ -67,6 +70,7 @@ export class Orchestrator {
     this.logger = logger;
     this.brain = brain ?? new BrainEngine(repo, logger);
     this.uploads = uploads;
+    this.extensions = extensions;
   }
 
   private getMaxHops(): number {
@@ -239,6 +243,14 @@ export class Orchestrator {
         processingPromise: Promise.resolve(),
         outcomePromise: Promise.resolve(pausedOutcome),
       };
+    }
+
+    if (this.extensions?.hasHooks()) {
+      void this.extensions.runBeforeUserMessage({
+        roomId: input.roomId,
+        content: input.content,
+        userMessage,
+      });
     }
 
     const trimmed = input.content.trim();
@@ -442,6 +454,52 @@ export class Orchestrator {
               return { turns: [], aborted: false };
             })
           : Promise.resolve({ turns: [], aborted: false });
+      return {
+        userMessage,
+        processingPromise: outcomePromise.then(() => undefined),
+        outcomePromise,
+      };
+    }
+
+    const matchedExtCmd = this.extensions?.findSlashCommand(trimmed);
+    if (matchedExtCmd) {
+      const outcomePromise = this.trackFlowPromise(
+        (async (): Promise<FlowOutcome> => {
+          const result = await matchedExtCmd.spec.execute({
+            roomId: input.roomId,
+            rawInput: input.content,
+            argsText: matchedExtCmd.argsText,
+            userMessage,
+            repo: this.repo,
+            hub: this.hub,
+            orchestrator: this,
+          });
+          if (result && (result.systemReply || result.taskCard)) {
+            const replyMsg = this.repo.createMessage({
+              room_id: input.roomId,
+              sender_type: 'system',
+              sender_id: 'system',
+              reply_to_id: userMessage.id,
+              kind: result.taskCard ? 'task_card' : 'text',
+              content: result.systemReply || result.taskCard?.summary || result.taskCard?.title || '',
+              metadata: result.taskCard ? { taskCard: result.taskCard } : null,
+            });
+            this.hub.broadcast({ type: 'message:created', payload: replyMsg });
+          }
+          return { turns: [], aborted: false };
+        })(),
+      ).catch((err): FlowOutcome => {
+        const errMsg = this.repo.createMessage({
+          room_id: input.roomId,
+          sender_type: 'system',
+          sender_id: 'system',
+          reply_to_id: userMessage.id,
+          kind: 'text',
+          content: `扩展指令 ${matchedExtCmd.spec.command} 执行失败：${(err as Error).message}`,
+        });
+        this.hub.broadcast({ type: 'message:created', payload: errMsg });
+        return { turns: [], aborted: false };
+      });
       return {
         userMessage,
         processingPromise: outcomePromise.then(() => undefined),
@@ -804,6 +862,13 @@ export class Orchestrator {
       }
       this.hub.broadcast({ type: 'message:created', payload: conclusionCard });
 
+      if (this.extensions?.hasHooks()) {
+        void this.extensions.runMeetingConcluded({
+          roomId: room.id,
+          conclusionCard,
+        });
+      }
+
       this.logger?.log('meeting.concluded', {
         roomId: room.id,
         decisions: conclusion.decisions.length,
@@ -855,6 +920,9 @@ export class Orchestrator {
   }
 
   retryMessage(messageId: string): { started: boolean; targetAgentIds: string[] } {
+    if (this.admissionPaused) {
+      throw new Error('系统正在维护或恢复，请稍后再试');
+    }
     const msg = this.repo.getMessage(messageId);
     if (!msg) {
       throw new Error('消息不存在');
@@ -903,7 +971,9 @@ export class Orchestrator {
       initialTargets = Array.from(targetMap.values());
     }
 
-    void this.runCollaborationFlow(msg.room_id, triggerMessage, initialTargets).catch((err) => {
+    void this.trackFlowPromise(
+      this.runCollaborationFlow(msg.room_id, triggerMessage, initialTargets),
+    ).catch((err) => {
       console.error('[Orchestrator] retry flow error:', err);
     });
 
@@ -1182,6 +1252,33 @@ export class Orchestrator {
                   12,
                   { roomId, maxChars: 2400 },
                 );
+                if (this.extensions?.hasMemoryProviders()) {
+                  const extHits = await this.extensions.searchExternalMemories({
+                    roomId,
+                    agentId: freshAgent.id,
+                    departmentId: freshAgent.department_id,
+                    prompt: task.prompt,
+                    limit: 4,
+                  });
+                  const nowIso = new Date().toISOString();
+                  for (const hit of extHits) {
+                    if (!hit.content?.trim()) continue;
+                    memories.push({
+                      id: `ext-mem-${hit.id}`,
+                      scope: 'company',
+                      department_id: null,
+                      agent_id: null,
+                      category: hit.category || 'fact',
+                      content: `[${hit.source}] ${hit.content.trim()}`,
+                      pinned: true,
+                      source_message_id: null,
+                      source_room_id: roomId,
+                      superseded_by: null,
+                      created_at: nowIso,
+                      updated_at: nowIso,
+                    });
+                  }
+                }
                 const assignedTasks = this.repo.listOpenTasksForAgent(freshAgent.id, 6);
 
                 this.setAndBroadcastStatus(freshAgent.id, 'thinking');
@@ -1484,6 +1581,19 @@ export class Orchestrator {
                   intercepted,
                 });
 
+                if (this.extensions?.hasHooks()) {
+                  const pub = this.repo.getAgentPublic(freshAgent.id);
+                  if (pub) {
+                    void this.extensions.runAfterAgentTurn({
+                      roomId,
+                      agent: pub,
+                      message: savedMessage,
+                      hop: task.hop,
+                      status: turnStatus,
+                    });
+                  }
+                }
+
                 // Open Agent-to-Agent Collaboration check strictly within eligible room members
                 if (
                   !intercepted &&
@@ -1608,7 +1718,15 @@ export class Orchestrator {
         }
       }
 
-      return { turns: turnOutcomes, aborted: flowAbort.signal.aborted };
+      const flowOutcome: FlowOutcome = { turns: turnOutcomes, aborted: flowAbort.signal.aborted };
+      if (this.extensions?.hasHooks()) {
+        void this.extensions.runFlowCompleted({
+          roomId,
+          triggerMessageId: triggerMessage.id,
+          outcome: flowOutcome,
+        });
+      }
+      return flowOutcome;
     } finally {
       if (ownsFlowAbort) {
         this.activeFlows.delete(flowAbort);

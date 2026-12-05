@@ -883,6 +883,8 @@ export const useOfficeStore = create<OfficeState>((set, get) => ({
           memories: s.memories.filter((m) => m.id !== ev.payload.id),
         }));
         break;
+      case 'extension:event':
+        break;
     }
 
     for (const listener of wsListeners) {

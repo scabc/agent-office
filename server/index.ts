@@ -12,6 +12,11 @@ import { SecretsStore } from './db/secrets.ts';
 import { AuthManager, isAllowedOrigin } from './engine/auth.ts';
 import { BackupManager } from './engine/backups.ts';
 import { BrainEngine } from './engine/brain.ts';
+import {
+  createExtensionsRouter,
+  ExtensionHost,
+  type OfficeExtension,
+} from './engine/extensions.ts';
 import { OfficeHub } from './engine/hub.ts';
 import { EventLogger } from './engine/logger.ts';
 import { Orchestrator } from './engine/orchestrator.ts';
@@ -110,6 +115,7 @@ export interface AppServerInstance {
   backups: BackupManager;
   logger: EventLogger;
   auth: AuthManager;
+  extensions: ExtensionHost;
   dataDir: string;
   port: number;
   bindHost: string;
@@ -124,6 +130,7 @@ export async function createAppServer(options?: {
   clientDistDir?: string;
   fallbackToEphemeralPort?: boolean;
   allowHostCliAutoDetect?: boolean;
+  extensions?: OfficeExtension[];
 }): Promise<AppServerInstance> {
   const startedAtMs = Date.now();
   const version = readPackageVersion();
@@ -144,6 +151,13 @@ export async function createAppServer(options?: {
     allowHostCliAutoDetect: options?.allowHostCliAutoDetect,
   });
   const policyGate = new PolicyGate(repo, hub, dataDir, logger);
+  const extensions = new ExtensionHost({
+    repo,
+    hub,
+    policyGate,
+    logger,
+    dataDir,
+  });
   const orchestrator = new Orchestrator(
     repo,
     hub,
@@ -152,7 +166,14 @@ export async function createAppServer(options?: {
     logger,
     brain,
     uploads,
+    extensions,
   );
+  extensions.attachOrchestrator(orchestrator);
+  if (options?.extensions?.length) {
+    for (const ext of options.extensions) {
+      await extensions.registerExtension(ext);
+    }
+  }
 
   const bindHost = options?.host ?? process.env.HOST ?? '127.0.0.1';
   let actualPort = options?.port ?? Number(process.env.PORT || 3456);
@@ -198,6 +219,7 @@ export async function createAppServer(options?: {
   app.use('/api', createTasksRouter(repo, hub, orchestrator));
   app.use('/api', createMemoriesRouter(repo, hub, brain));
   app.use('/api', createUploadsRouter(uploads));
+  app.use('/api', createExtensionsRouter(repo, extensions, orchestrator));
 
   // Serve built client when running in production, desktop bundle, or after `npm run build`
   const clientDistDir = resolveClientDistDir(options?.clientDistDir);
@@ -289,6 +311,7 @@ export async function createAppServer(options?: {
     backups,
     logger,
     auth,
+    extensions,
     dataDir,
     port: actualPort,
     bindHost,
@@ -298,6 +321,7 @@ export async function createAppServer(options?: {
       clearInterval(sweepTimer);
       stopBackupSchedule();
       await orchestrator.drainAndAbortAllTurns({ keepPaused: true, timeoutMs: 4000 });
+      await extensions.disposeAll();
       await logger.flush();
       for (const client of wss.clients) {
         client.terminate();

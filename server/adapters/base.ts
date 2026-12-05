@@ -56,7 +56,7 @@ export interface TurnResult {
 export type HealthCheckResult = AgentTestResult;
 
 export interface AgentAdapter {
-  readonly type: AdapterType;
+  readonly type: AdapterType | (string & {});
   runTurn(ctx: TurnContext): Promise<TurnResult>;
   healthCheck?(
     agent: AgentInternal,
@@ -188,25 +188,4 @@ export function extractActionAndTaskMarkers(rawText: string): {
     proposedActions,
     taskCard,
   };
-}
-
-// Reserved adapter stubs for v2/extension protocols
-export class ReservedMcpAdapter implements AgentAdapter {
-  readonly type = 'mcp' as const;
-  async runTurn(): Promise<TurnResult> {
-    return {
-      text: 'MCP 通用协议适配器已预留数据结构与注册入口（v1 暂未启用远程 MCP 工具桥接）。',
-      proposedActions: [],
-    };
-  }
-}
-
-export class ReservedWebhookAdapter implements AgentAdapter {
-  readonly type = 'webhook' as const;
-  async runTurn(): Promise<TurnResult> {
-    return {
-      text: '第三方 Bot Webhook 适配器已预留注册入口（v1 暂未启用外部入站网关）。',
-      proposedActions: [],
-    };
-  }
 }

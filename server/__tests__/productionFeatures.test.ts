@@ -5,6 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
+import { CURRENT_SCHEMA_VERSION } from '../db/schema.ts';
 import { createAppServer } from '../index.ts';
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -101,7 +102,7 @@ describe('Production features & acceptance criteria (a)-(e)', () => {
     expect(app2.repo.getSettings().maxRelayRounds).toBe(2);
     expect(app2.repo.getSettings().uiTheme).toBe('classic');
     expect(app2.repo.getMainRoom()?.name).toBe('核心研发群');
-    expect(app2.repo.getSchemaVersion()).toBe(5);
+    expect(app2.repo.getSchemaVersion()).toBe(CURRENT_SCHEMA_VERSION);
   });
 
   it('(b) stores keys in 0600 secrets.json, migrates legacy DB keys, replaces provider key cleanly, and tests connection truthfully', async () => {
