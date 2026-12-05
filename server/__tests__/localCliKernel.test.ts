@@ -91,6 +91,26 @@ describe('Local-CLI-first kernel & auto discovery', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ao-host-cli-'));
     cleanups.push(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
+    // Ensure clean CI runners without global AI CLIs still exercise real PATH auto-discovery
+    const tmpBinDir = path.join(tmpDir, 'bin');
+    fs.mkdirSync(tmpBinDir, { recursive: true });
+    const stubPath = path.join(tmpBinDir, process.platform === 'win32' ? 'claude.cmd' : 'claude');
+    if (process.platform === 'win32') {
+      fs.writeFileSync(stubPath, '@echo off\r\necho claude 1.0.0\r\n', 'utf8');
+    } else {
+      fs.writeFileSync(stubPath, '#!/bin/sh\necho "claude 1.0.0"\n', 'utf8');
+      fs.chmodSync(stubPath, 0o755);
+    }
+    const prevPath = process.env.PATH;
+    process.env.PATH = prevPath ? `${tmpBinDir}${path.delimiter}${prevPath}` : tmpBinDir;
+    cleanups.push(() => {
+      if (prevPath === undefined) {
+        delete process.env.PATH;
+      } else {
+        process.env.PATH = prevPath;
+      }
+    });
+
     const app = await createAppServer({
       dataDir: tmpDir,
       port: 0,
