@@ -182,7 +182,8 @@ export const AssetsZoneView: React.FC = () => {
   const [cliInputMode, setCliInputMode] = useState<CliInputMode>('stdin');
   const [cliPermissionMode, setCliPermissionMode] = useState<CliPermissionMode>('chat_only');
   const [workingDir, setWorkingDir] = useState('');
-  const [cliTimeoutSec, setCliTimeoutSec] = useState('90');
+  const [cliTimeoutSec, setCliTimeoutSec] = useState('600');
+  const [cliIdleTimeoutSec, setCliIdleTimeoutSec] = useState('180');
   const [cliSessionResume, setCliSessionResume] = useState(true);
   const [cliEnvText, setCliEnvText] = useState('');
   const [cliEnvDirty, setCliEnvDirty] = useState(false);
@@ -273,7 +274,8 @@ export const AssetsZoneView: React.FC = () => {
       setCliInputMode('stdin');
       setCliPermissionMode('chat_only');
       setWorkingDir('');
-      setCliTimeoutSec('90');
+      setCliTimeoutSec('600');
+      setCliIdleTimeoutSec('180');
       setCliEnvText('');
       setCliEnvDirty(false);
       setRawPasteCmd('');
@@ -307,7 +309,16 @@ export const AssetsZoneView: React.FC = () => {
       setCliInputMode(editingAgent.config_summary.cliInputMode || 'stdin');
       setCliPermissionMode(editingAgent.config_summary.cliPermissionMode || 'chat_only');
       setWorkingDir(editingAgent.config_summary.workingDir || '');
-      setCliTimeoutSec(String(editingAgent.config_summary.cliTimeoutSec || 90));
+      setCliTimeoutSec(
+        editingAgent.config_summary.cliTimeoutSec !== undefined
+          ? String(editingAgent.config_summary.cliTimeoutSec)
+          : '600',
+      );
+      setCliIdleTimeoutSec(
+        editingAgent.config_summary.cliIdleTimeoutSec !== undefined
+          ? String(editingAgent.config_summary.cliIdleTimeoutSec)
+          : '180',
+      );
       setCliSessionResume(editingAgent.config_summary.cliSessionResume !== false);
       setCliEnvText('');
       setCliEnvDirty(false);
@@ -345,6 +356,19 @@ export const AssetsZoneView: React.FC = () => {
   const currentConfig = (): AgentConfig => {
     if (kind === 'local_cli') {
       const parsedTimeout = Number(cliTimeoutSec);
+      const parsedIdleTimeout = Number(cliIdleTimeoutSec);
+      const normalizedTimeout =
+        cliTimeoutSec.trim() !== '' && Number.isFinite(parsedTimeout)
+          ? parsedTimeout <= 0
+            ? 0
+            : Math.max(15, Math.min(3600, Math.round(parsedTimeout)))
+          : undefined;
+      const normalizedIdleTimeout =
+        cliIdleTimeoutSec.trim() !== '' && Number.isFinite(parsedIdleTimeout)
+          ? parsedIdleTimeout <= 0
+            ? 0
+            : Math.max(15, Math.min(1800, Math.round(parsedIdleTimeout)))
+          : undefined;
       return {
         cliPreset,
         cliCommand: cliCommand.trim(),
@@ -354,10 +378,8 @@ export const AssetsZoneView: React.FC = () => {
         cliPermissionMode,
         workingDir: workingDir.trim() || undefined,
         cliSessionResume,
-        cliTimeoutSec:
-          Number.isFinite(parsedTimeout) && parsedTimeout >= 15
-            ? Math.min(600, Math.round(parsedTimeout))
-            : undefined,
+        cliTimeoutSec: normalizedTimeout,
+        cliIdleTimeoutSec: normalizedIdleTimeout,
         ...(cliEnvDirty ? { cliEnv: parseEnvLines(cliEnvText) } : {}),
         model: model.trim() || undefined,
       };
@@ -1125,12 +1147,12 @@ export const AssetsZoneView: React.FC = () => {
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div>
                             <label className="block text-[11px] font-medium text-gray-600 mb-1">
-                              超时上限（秒，15–600）
+                              总超时上限（秒，0=不限，最大 3600）
                             </label>
                             <input
                               type="number"
-                              min="15"
-                              max="600"
+                              min="0"
+                              max="3600"
                               value={cliTimeoutSec}
                               onChange={(e) => setCliTimeoutSec(e.target.value)}
                               className="w-full px-3 py-1.5 text-xs font-mono border border-[var(--ao-border-edge)] bg-white rounded-lg"
@@ -1138,16 +1160,29 @@ export const AssetsZoneView: React.FC = () => {
                           </div>
                           <div>
                             <label className="block text-[11px] font-medium text-gray-600 mb-1">
-                              附加参数（追加到末尾，可选）
+                              无输出空闲超时（秒，有输出续期，0=关闭）
                             </label>
                             <input
-                              type="text"
-                              value={cliExtraArgsText}
-                              onChange={(e) => setCliExtraArgsText(e.target.value)}
-                              placeholder="如 --effort high"
+                              type="number"
+                              min="0"
+                              max="1800"
+                              value={cliIdleTimeoutSec}
+                              onChange={(e) => setCliIdleTimeoutSec(e.target.value)}
                               className="w-full px-3 py-1.5 text-xs font-mono border border-[var(--ao-border-edge)] bg-white rounded-lg"
                             />
                           </div>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-gray-600 mb-1">
+                            附加参数（追加到末尾，可选）
+                          </label>
+                          <input
+                            type="text"
+                            value={cliExtraArgsText}
+                            onChange={(e) => setCliExtraArgsText(e.target.value)}
+                            placeholder="如 --effort high"
+                            className="w-full px-3 py-1.5 text-xs font-mono border border-[var(--ao-border-edge)] bg-white rounded-lg"
+                          />
                         </div>
                         {activeCliInfo?.supportsSessionResume && (
                           <label className="flex items-center gap-2 text-[11px] text-gray-700 cursor-pointer select-none">

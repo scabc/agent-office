@@ -141,6 +141,7 @@ export function toPublicAgent(row: AgentRow | AgentInternal, secrets?: SecretsSt
       cliInputMode: config.cliInputMode,
       cliPermissionMode: config.cliPermissionMode,
       cliTimeoutSec: config.cliTimeoutSec,
+      cliIdleTimeoutSec: config.cliIdleTimeoutSec,
       workingDir: config.workingDir,
       cliSessionResume: config.cliSessionResume,
       cliEnvKeys: config.cliEnv

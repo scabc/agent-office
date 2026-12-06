@@ -68,6 +68,7 @@ export interface AgentConfig {
   cliInputMode?: CliInputMode;
   cliPermissionMode?: CliPermissionMode;
   cliTimeoutSec?: number;
+  cliIdleTimeoutSec?: number;
   cliEnv?: Record<string, string>;
   workingDir?: string;
   cliSessionResume?: boolean;
@@ -96,6 +97,7 @@ export interface AgentPublic {
     cliInputMode?: CliInputMode;
     cliPermissionMode?: CliPermissionMode;
     cliTimeoutSec?: number;
+    cliIdleTimeoutSec?: number;
     workingDir?: string;
     cliSessionResume?: boolean;
     cliEnvKeys?: string[];

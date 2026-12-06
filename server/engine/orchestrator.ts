@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { AgentPublic, AttachmentRef, CliDiagnosticMeta, Department, Discussion, Message, Room, TaskItem } from '../../shared/types.ts';
 import { getAdapter } from '../adapters/index.ts';
-import { CliExecutionError } from '../adapters/localCli.ts';
+import { CliExecutionError, resolveCliTimeoutPolicy } from '../adapters/localCli.ts';
 import type { AgentInternal, OfficeRepo } from '../db/repo.ts';
 import { BrainEngine } from './brain.ts';
 import type { ExtensionHost } from './extensions.ts';
@@ -32,6 +32,15 @@ export interface FlowOutcome {
 
 const MAX_PENDING_PER_AGENT = 16;
 const SERVER_DELTA_COALESCE_MS = 32;
+const DEFAULT_CLOUD_TURN_ACTIVITY_MS = 300_000;
+
+export function computeTurnDeadlineMs(agent: AgentInternal): number | null {
+  if (agent.adapter_type === 'local_cli') {
+    const { totalMs } = resolveCliTimeoutPolicy(agent.config);
+    return totalMs === 0 ? null : totalMs + 15_000;
+  }
+  return DEFAULT_CLOUD_TURN_ACTIVITY_MS;
+}
 
 export class Orchestrator {
   private repo: OfficeRepo;
@@ -1308,12 +1317,20 @@ export class Orchestrator {
                   turnAbort.abort();
                 }
 
+                const turnDeadlineMs = computeTurnDeadlineMs(freshAgent);
+                const isActivityExtendedTurn = freshAgent.adapter_type !== 'local_cli';
                 let deadlineExpired = false;
-                const deadlineTimer = setTimeout(() => {
-                  deadlineExpired = true;
-                  turnAbort.abort();
-                }, 120_000);
-                deadlineTimer.unref();
+                let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
+                const scheduleTurnDeadline = () => {
+                  if (turnDeadlineMs === null) return;
+                  if (deadlineTimer) clearTimeout(deadlineTimer);
+                  deadlineTimer = setTimeout(() => {
+                    deadlineExpired = true;
+                    turnAbort.abort();
+                  }, turnDeadlineMs);
+                  deadlineTimer.unref();
+                };
+                scheduleTurnDeadline();
                 this.activeAgentAborts.set(freshAgent.id, turnAbort);
 
                 let pendingDelta = '';
@@ -1376,6 +1393,7 @@ export class Orchestrator {
                     },
                     onDelta: (delta) => {
                       if (!delta) return;
+                      if (isActivityExtendedTurn) scheduleTurnDeadline();
                       if (!sentFirstDelta) {
                         sentFirstDelta = true;
                         this.hub.broadcast({
@@ -1397,6 +1415,7 @@ export class Orchestrator {
                       }
                     },
                     onTrace: (step) => {
+                      if (isActivityExtendedTurn) scheduleTurnDeadline();
                       flushDelta();
                       this.hub.broadcast({
                         type: 'message:trace',
@@ -1428,11 +1447,14 @@ export class Orchestrator {
                   }
                   turnStatus = 'error';
                   resultText = deadlineExpired
-                    ? '（执行出错：Agent 响应超过 120 秒上限，已自动中止本轮执行）'
+                    ? `（执行出错：Agent 响应超过 ${Math.round((turnDeadlineMs ?? DEFAULT_CLOUD_TURN_ACTIVITY_MS) / 1000)} 秒上限，已自动中止本轮执行）`
                     : `（执行出错：${msg}）`;
                   turnResult = { text: resultText, proposedActions: [], usageCost: 0 };
                 } finally {
-                  clearTimeout(deadlineTimer);
+                  if (deadlineTimer) {
+                    clearTimeout(deadlineTimer);
+                    deadlineTimer = null;
+                  }
                   if (deltaTimer) {
                     clearTimeout(deltaTimer);
                     deltaTimer = null;

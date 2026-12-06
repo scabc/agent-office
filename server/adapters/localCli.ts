@@ -28,6 +28,44 @@ import {
 } from './cliDrivers.ts';
 import { findCliExecutable, probeCliVersion } from './discover.ts';
 
+export const DEFAULT_CLI_TOTAL_TIMEOUT_SEC = 600;
+export const MAX_CLI_TOTAL_TIMEOUT_SEC = 3600;
+export const DEFAULT_CLI_IDLE_TIMEOUT_SEC = 180;
+export const MAX_CLI_IDLE_TIMEOUT_SEC = 1800;
+
+export function resolveCliTimeoutPolicy(opts: {
+  cliTimeoutSec?: number;
+  cliIdleTimeoutSec?: number;
+}): { totalMs: number; idleMs: number } {
+  let totalMs: number;
+  if (opts.cliTimeoutSec === 0) {
+    totalMs = 0;
+  } else if (
+    typeof opts.cliTimeoutSec === 'number' &&
+    Number.isFinite(opts.cliTimeoutSec) &&
+    opts.cliTimeoutSec > 0
+  ) {
+    totalMs = Math.max(15, Math.min(MAX_CLI_TOTAL_TIMEOUT_SEC, Math.round(opts.cliTimeoutSec))) * 1000;
+  } else {
+    totalMs = DEFAULT_CLI_TOTAL_TIMEOUT_SEC * 1000;
+  }
+
+  let idleMs: number;
+  if (opts.cliIdleTimeoutSec === 0) {
+    idleMs = 0;
+  } else if (
+    typeof opts.cliIdleTimeoutSec === 'number' &&
+    Number.isFinite(opts.cliIdleTimeoutSec) &&
+    opts.cliIdleTimeoutSec > 0
+  ) {
+    idleMs = Math.max(15, Math.min(MAX_CLI_IDLE_TIMEOUT_SEC, Math.round(opts.cliIdleTimeoutSec))) * 1000;
+  } else {
+    idleMs = DEFAULT_CLI_IDLE_TIMEOUT_SEC * 1000;
+  }
+
+  return { totalMs, idleMs };
+}
+
 export class CliExecutionError extends Error {
   readonly diagnostic: CliDiagnosticMeta;
 
@@ -137,6 +175,8 @@ export class LocalCliAdapter implements AgentAdapter {
     cliInputMode?: CliInputMode;
     cliPermissionMode?: CliPermissionMode;
     cliTimeoutSec?: number;
+    cliIdleTimeoutSec?: number;
+    timeoutOverrideMs?: { totalMs?: number; idleMs?: number };
     cliEnv?: Record<string, string>;
     model?: string;
     prompt: string;
@@ -166,8 +206,11 @@ export class LocalCliAdapter implements AgentAdapter {
       persistSession: opts.persistSession,
     });
 
-    const timeoutMs =
-      Math.max(15, Math.min(600, Number(opts.cliTimeoutSec) || 90)) * 1000;
+    const policy = resolveCliTimeoutPolicy(opts);
+    const timeouts = {
+      totalMs: opts.timeoutOverrideMs?.totalMs ?? policy.totalMs,
+      idleMs: opts.timeoutOverrideMs?.idleMs ?? policy.idleMs,
+    };
     const env = sanitizeCliEnv(opts.cliEnv);
     const parser = createCliOutputParser(plan.useStreamJsonParser, opts.onChunk, opts.onTrace);
 
@@ -178,7 +221,7 @@ export class LocalCliAdapter implements AgentAdapter {
         plan.stdinPayload,
         cwd,
         env,
-        timeoutMs,
+        timeouts,
         opts.signal,
         (chunk) => {
           if (!plan.codexOutFile) {
@@ -238,6 +281,8 @@ export class LocalCliAdapter implements AgentAdapter {
     cliInputMode?: CliInputMode;
     cliPermissionMode?: CliPermissionMode;
     cliTimeoutSec?: number;
+    cliIdleTimeoutSec?: number;
+    timeoutOverrideMs?: { totalMs?: number; idleMs?: number };
     cliEnv?: Record<string, string>;
     model?: string;
     prompt: string;
@@ -316,6 +361,7 @@ export class LocalCliAdapter implements AgentAdapter {
       cliInputMode: ctx.agent.config.cliInputMode,
       cliPermissionMode: ctx.agent.config.cliPermissionMode,
       cliTimeoutSec: ctx.agent.config.cliTimeoutSec,
+      cliIdleTimeoutSec: ctx.agent.config.cliIdleTimeoutSec,
       cliEnv: ctx.agent.config.cliEnv,
       model: ctx.agent.config.model,
       cliPathOverrides: ctx.cliPathOverrides,
@@ -392,12 +438,12 @@ export class LocalCliAdapter implements AgentAdapter {
     stdinPayload: string | null,
     cwd: string,
     env: NodeJS.ProcessEnv,
-    timeoutMs: number,
+    timeouts: { totalMs: number; idleMs: number },
     externalSignal?: AbortSignal,
     onChunk?: (text: string) => void,
     loginHint?: string,
   ): Promise<string> {
-    const MAX_OUTPUT_BYTES = 512 * 1024;
+    const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
     return new Promise((resolve, reject) => {
       if (externalSignal?.aborted) {
         reject(new Error('操作已取消'));
@@ -459,8 +505,18 @@ export class LocalCliAdapter implements AgentAdapter {
         }
       };
 
+      let totalTimer: ReturnType<typeof setTimeout> | null = null;
+      let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
       const cleanupTimers = () => {
-        clearTimeout(timeout);
+        if (totalTimer) {
+          clearTimeout(totalTimer);
+          totalTimer = null;
+        }
+        if (idleTimer) {
+          clearTimeout(idleTimer);
+          idleTimer = null;
+        }
         if (killTimer) {
           clearTimeout(killTimer);
           killTimer = null;
@@ -492,10 +548,27 @@ export class LocalCliAdapter implements AgentAdapter {
         }
       };
 
-      const timeout = setTimeout(() => {
-        const sec = Math.round(timeoutMs / 1000);
-        triggerTermination(new Error(`本地 CLI 执行超时（>${sec}s）：${path.basename(binaryPath)}`));
-      }, timeoutMs);
+      if (timeouts.totalMs > 0) {
+        totalTimer = setTimeout(() => {
+          const sec = Math.round(timeouts.totalMs / 1000);
+          triggerTermination(new Error(`本地 CLI 总执行超时（>${sec}s）：${path.basename(binaryPath)}`));
+        }, timeouts.totalMs);
+        totalTimer.unref();
+      }
+
+      const resetIdleTimer = () => {
+        if (timeouts.idleMs <= 0 || settled || suppressChunks) return;
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => {
+          const sec = Math.round(timeouts.idleMs / 1000);
+          triggerTermination(
+            new Error(`本地 CLI 长时间无输出超时（连续 ${sec}s 无响应）：${path.basename(binaryPath)}`),
+          );
+        }, timeouts.idleMs);
+        idleTimer.unref();
+      };
+
+      resetIdleTimer();
 
       const onAbort = () => {
         triggerTermination(new Error('操作已取消'));
@@ -507,6 +580,7 @@ export class LocalCliAdapter implements AgentAdapter {
 
       child.stdout.on('data', (buf: Buffer) => {
         if (suppressChunks) return;
+        if (buf.length > 0) resetIdleTimer();
         const remaining = MAX_OUTPUT_BYTES - stdoutBytes;
         if (remaining > 0) {
           const slice = buf.length > remaining ? buf.subarray(0, remaining) : buf;
@@ -523,12 +597,13 @@ export class LocalCliAdapter implements AgentAdapter {
               onChunk?.(tail);
             }
             stdoutTruncated = true;
-            stdout += '\n…（输出超过 512KB 上限，已截断）';
+            stdout += '\n…（输出超过 2MB 上限，已截断）';
           }
         }
       });
 
       child.stderr.on('data', (buf: Buffer) => {
+        if (buf.length > 0 && !suppressChunks) resetIdleTimer();
         const remaining = MAX_OUTPUT_BYTES - stderrBytes;
         if (remaining > 0) {
           const slice = buf.length > remaining ? buf.subarray(0, remaining) : buf;
@@ -660,7 +735,11 @@ export class LocalCliAdapter implements AgentAdapter {
         cliExtraArgs: agent.config.cliExtraArgs,
         cliInputMode: agent.config.cliInputMode,
         cliPermissionMode: agent.config.cliPermissionMode || 'chat_only',
-        cliTimeoutSec: Math.min(25, Number(agent.config.cliTimeoutSec) || 20),
+        cliTimeoutSec:
+          typeof agent.config.cliTimeoutSec === 'number' && agent.config.cliTimeoutSec > 0
+            ? Math.min(25, agent.config.cliTimeoutSec)
+            : 20,
+        cliIdleTimeoutSec: 20,
         cliEnv: agent.config.cliEnv,
         model: agent.config.model,
         prompt: '请只回复两个字：就绪',
