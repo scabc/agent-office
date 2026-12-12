@@ -1,5 +1,5 @@
 export type CommissionReceipt =
-  | { kind: 'deliver'; evidence: string }
+  | { kind: 'deliver'; evidence: string; files: string[] }
   | { kind: 'wait'; reason: string };
 
 export function parseCommissionReceipt(text: string): CommissionReceipt | null {
@@ -10,7 +10,8 @@ export function parseCommissionReceipt(text: string): CommissionReceipt | null {
     const value = JSON.parse(line.slice(marker.length));
     if (!value || typeof value !== 'object') return null;
     if (value.kind === 'deliver' && typeof value.evidence === 'string' && value.evidence.trim()) {
-      return { kind: 'deliver', evidence: value.evidence.trim().slice(0, 16_000) };
+      if (value.files !== undefined && (!Array.isArray(value.files) || value.files.length > 4 || !value.files.every((f: unknown) => typeof f === 'string'))) return null;
+      return { kind: 'deliver', evidence: value.evidence.trim().slice(0, 16_000), files: value.files ?? [] };
     }
     if (value.kind === 'wait' && typeof value.reason === 'string' && value.reason.trim()) {
       return { kind: 'wait', reason: value.reason.trim().slice(0, 2000) };

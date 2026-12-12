@@ -3,6 +3,7 @@ import type { AgentPublic, AttachmentRef, CliDiagnosticMeta, Department, Discuss
 import { getAdapter } from '../adapters/index.ts';
 import { CliExecutionError, resolveCliTimeoutPolicy } from '../adapters/localCli.ts';
 import type { AgentInternal, OfficeRepo } from '../db/repo.ts';
+import { collectCommissionImages, createCommissionImageDrop, removeCommissionImageDrop } from './commissionImageDrop.ts';
 import { parseCommissionReceipt } from './commissionReceipt.ts';
 import { BrainEngine } from './brain.ts';
 import type { ExtensionHost } from './extensions.ts';
@@ -224,6 +225,7 @@ export class Orchestrator {
     replyToId?: string | null;
     attachments?: AttachmentRef[];
     targetAgentId?: string;
+    imageDrop?: string;
   }): { userMessage: Message; processingPromise: Promise<void>; outcomePromise: Promise<FlowOutcome> } {
     const allAgents = this.repo.listAgentsInternal();
     const allDepartments = this.repo.listDepartments();
@@ -270,7 +272,7 @@ export class Orchestrator {
       const target = this.getEligibleRoomAgents(input.roomId, allAgents, true).eligible
         .find((a) => a.id === input.targetAgentId);
       const outcomePromise = target
-        ? this.trackFlowPromise(this.runCollaborationFlow(input.roomId, userMessage, [target], input.attachments, { directOnly: true }))
+        ? this.trackFlowPromise(this.runCollaborationFlow(input.roomId, userMessage, [target], input.attachments, { directOnly: true, imageDrop: input.imageDrop }))
         : Promise.resolve({ turns: [], aborted: false });
       return { userMessage, processingPromise: outcomePromise.then(() => undefined), outcomePromise };
     }
@@ -1012,12 +1014,19 @@ export class Orchestrator {
     attachments?: AttachmentRef[],
   ): { userMessage: Message; processingPromise: Promise<void> } {
     const roomId = task.room_id || 'room-main';
+    let imageDrop: string | undefined;
+    let setupError = false;
+    if (task.requires_images) {
+      try { imageDrop = createCommissionImageDrop(); }
+      catch { setupError = true; }
+    }
     const { userMessage, outcomePromise } = this.handleUserMessage({
       roomId,
       content: dispatchPrompt,
       attachments,
       replyToId: task.source_message_id ?? null,
-      ...(task.acceptance && task.assignee_agent_id ? { targetAgentId: task.assignee_agent_id } : {}),
+      ...(task.acceptance && task.assignee_agent_id ? { targetAgentId: setupError ? 'unavailable-image-drop' : task.assignee_agent_id } : {}),
+      imageDrop,
     });
 
     const settledPromise = outcomePromise.then(
@@ -1048,10 +1057,20 @@ export class Orchestrator {
           let updated: TaskItem | undefined;
           if (task.acceptance && lastOk && !failedTurn) {
             const receipt = parseCommissionReceipt(lastOk.content);
-            const evidence = lastOk.waitingApproval ? undefined : receipt?.kind === 'deliver' ? receipt.evidence : undefined;
-            const reason = lastOk.waitingApproval ? '等待审批，尚不可验收' : receipt?.kind === 'wait' ? receipt.reason : undefined;
+            let evidence = lastOk.waitingApproval ? undefined : receipt?.kind === 'deliver' ? receipt.evidence : undefined;
+            let reason = lastOk.waitingApproval ? '等待审批，尚不可验收' : receipt?.kind === 'wait' ? receipt.reason : undefined;
+            let images: AttachmentRef[] = [];
+            if (task.requires_images && evidence && receipt?.kind === 'deliver') {
+              try {
+                if (!imageDrop || !this.uploads) throw new Error('交付目录不可用');
+                images = collectCommissionImages(imageDrop, receipt.files, this.uploads);
+              } catch {
+                evidence = undefined;
+                reason = '交付图缺失或未通过校验；请在本次交付目录写入图片并列出文件名';
+              }
+            }
             updated = this.repo.finishCommissionRun(task.id, runId, {
-              receiptId: lastOk.messageId, summary: evidence || undefined,
+              receiptId: lastOk.messageId, summary: evidence || undefined, images,
               wait: evidence ? undefined : reason || '已回复，尚无明确交付证据',
             });
           } else if (lastOk && !failedTurn) {
@@ -1062,7 +1081,7 @@ export class Orchestrator {
           } else {
             updated = this.repo.finishTaskRun(task.id, runId, {
               ok: false,
-              error: failedTurn ? failedTurn.content.slice(0, 240) : '未能产生有效 Agent 执行结果',
+              error: setupError ? '无法建立本次图片交付目录' : failedTurn ? failedTurn.content.slice(0, 240) : '未能产生有效 Agent 执行结果',
             });
           }
           if (updated) {
@@ -1087,7 +1106,7 @@ export class Orchestrator {
       },
     );
 
-    return { userMessage, processingPromise: settledPromise };
+    return { userMessage, processingPromise: settledPromise.finally(() => removeCommissionImageDrop(imageDrop)) };
   }
 
   private enqueueAgentExecution<T>(
@@ -1174,7 +1193,7 @@ export class Orchestrator {
     triggerMessage: Message,
     initialTargets: AgentInternal[],
     attachments?: AttachmentRef[],
-    opts?: { flowAbort?: AbortController; flowGeneration?: number; directOnly?: boolean },
+    opts?: { flowAbort?: AbortController; flowGeneration?: number; directOnly?: boolean; imageDrop?: string },
   ): Promise<FlowOutcome> {
     interface QueueItem {
       agent: AgentInternal;
@@ -1193,7 +1212,9 @@ export class Orchestrator {
 
     const queue: QueueItem[] = initialTargets.map((ag) => ({
       agent: ag,
-      prompt: triggerMessage.content,
+      prompt: opts?.imageDrop ? triggerMessage.content + '\n' +
+        `本次图片交付目录为 ${opts.imageDrop} 。在此目录内写入 1–4 张成品图。回执结尾使用 OFFICE_RECEIPT: {"kind":"deliver","evidence":"交付说明","files":["cover.png"]}。files 只写文件名。不能写入时用 wait 说明原因，不要请求放宽权限。`
+        : triggerMessage.content,
       replyToId: triggerMessage.id,
       isPeerTurn: false,
       hop: 1,

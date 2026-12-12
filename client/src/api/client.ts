@@ -240,6 +240,7 @@ export const api = {
   createTask: (body: {
     acceptance?: string;
     referenceImageIds?: string[];
+    requiresImages?: boolean;
     room_id?: string;
     title: string;
     description?: string;

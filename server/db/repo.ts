@@ -1091,6 +1091,7 @@ export class OfficeRepo {
     source_message_id?: string | null;
     deliverable_summary?: string | null;
     acceptance?: string | null;
+    requires_images?: boolean;
   }): TaskItem {
     const id = `task-${crypto.randomUUID()}`;
     const now = new Date().toISOString();
@@ -1098,8 +1099,8 @@ export class OfficeRepo {
       .prepare(
         `INSERT INTO tasks (
           id, room_id, title, description, status, priority, assignee_agent_id,
-          department_id, source_message_id, deliverable_summary, created_at, updated_at, acceptance
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          department_id, source_message_id, deliverable_summary, created_at, updated_at, acceptance, requires_images
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -1115,6 +1116,7 @@ export class OfficeRepo {
         now,
         now,
         input.acceptance?.trim() || null,
+        input.requires_images ? 1 : 0,
       );
     return this.getTask(id)!;
   }
@@ -1242,7 +1244,7 @@ export class OfficeRepo {
     });
   }
 
-  finishCommissionRun(id: string, runId: string, outcome: { receiptId: string | null; summary?: string; wait?: string }): TaskItem | undefined {
+  finishCommissionRun(id: string, runId: string, outcome: { receiptId: string | null; summary?: string; wait?: string; images?: AttachmentRef[] }): TaskItem | undefined {
     return this.transaction(() => {
       const prior = this.getTask(id);
       const delivered = Boolean(outcome.summary && outcome.receiptId);
@@ -1256,8 +1258,8 @@ export class OfficeRepo {
       if (!Number(result.changes)) return undefined;
       if (delivered) {
         this.db.prepare(`INSERT INTO commission_deliveries
-          (receipt_id, task_id, evidence, requested_changes, created_at) VALUES (?, ?, ?, ?, ?)`)
-          .run(outcome.receiptId, id, outcome.summary!, prior?.revision_feedback ?? null, now);
+          (receipt_id, task_id, evidence, requested_changes, created_at, images_json) VALUES (?, ?, ?, ?, ?, ?)`)
+          .run(outcome.receiptId, id, outcome.summary!, prior?.revision_feedback ?? null, now, JSON.stringify(outcome.images ?? []));
       }
       return this.getTask(id);
     });

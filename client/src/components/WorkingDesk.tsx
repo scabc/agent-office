@@ -16,6 +16,7 @@ export function WorkingDesk() {
     })));
   const source = useOfficeStore((s) => s.commissionSource);
   const setSource = useOfficeStore((s) => s.openCommissionDraft);
+  const [requiresImages, setRequiresImages] = useState(false);
   const [referenceFiles, setReferences] = useState<File[]>([]);
   const [brief, setBrief] = useState('');
   const [acceptance, setAcceptance] = useState('');
@@ -40,9 +41,9 @@ export function WorkingDesk() {
       const refs = await uploadCommissionImages(referenceFiles);
       const { task } = await api.createTask({
         room_id: source?.roomId ?? activeRoomId, source_message_id: source?.id, title: text.split('\n')[0].slice(0, 90), description: text,
-        acceptance: acceptance.trim(), assignee_agent_id: owner || null, referenceImageIds: refs.map(r => r.id),
+        acceptance: acceptance.trim(), assignee_agent_id: owner || null, referenceImageIds: refs.map(r => r.id), requiresImages,
       });
-      setBrief(''); setAcceptance(''); setReferences([]);
+      setBrief(''); setAcceptance(''); setReferences([]);setRequiresImages(false);
       setSource(null);
       openTaskInBoard(task.id);
     } catch (err) {
@@ -80,6 +81,9 @@ export function WorkingDesk() {
           <label>参考图（可选）<input type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple
             disabled={busy} onChange={(e) => setReferences(Array.from(e.target.files ?? []))}/></label>
           <p className="wd-note">图片会随任务存档；支持图片输入的模型可直接读取。</p>
+          <label className="wd-image-mode"><input type="checkbox" checked={requiresImages} onChange={(e) => setRequiresImages(e.target.checked)} />
+            交付必须有图片</label>
+          {requiresImages && <p className="wd-note">本地 CLI 可自动交图；也可在验收台手动提交。</p>}
           <label>负责人<select value={owner} onChange={(e) => setOwner(e.target.value)}><option value="">稍后指派</option>{agents.filter((a) => a.status !== 'offline').map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
           <button className="wd-primary" type="submit" disabled={busy || !brief.trim() || !acceptance.trim()}>放到桌上 <ArrowRight size={17}/></button>
           <p className="wd-note">先生成委托单。确认后再派单，不会自动运行。</p>

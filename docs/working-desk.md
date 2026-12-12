@@ -11,4 +11,14 @@ The office still exists. The new entry point is the desk: a small inbox for deci
 
 Try with Node 22.13+ (Node 24 used for verification): `npm ci`, then `npm run build` and `npm start`. Add a Mock agent in Agent Studio for the no-key demo. Its delivery is explicitly a fixture, not a report about external work. Use a separate data directory when evaluating the branch alongside an existing installation.
 
-Not yet in this preview: agent-to-agent claim acknowledgement, agent-originated file uploads and pixel-level visual diffs, and a richer visual office projection. Existing integrations are not a substitute for testing external provider behavior.
+Not yet in this preview: agent-to-agent claim acknowledgement, non-CLI automatic image delivery and pixel-level visual diffs, and a richer visual office projection. Existing integrations are not a substitute for testing external provider behavior.
+
+## Automatic delivery from a local CLI
+
+When creating a commission, check **交付必须有图片**. A local CLI receives a fresh temporary output folder in its run prompt, without changing its working directory or permission mode. Ask it to write one to four PNG, JPEG, WebP or GIF files, and to list only the names in the final receipt:
+
+```text
+OFFICE_RECEIPT: {"kind":"deliver","evidence":"Updated the title.","files":["cover.png"]}
+```
+
+Agent Office validates the files and copies them to its local attachment store before the version becomes reviewable, then removes the temporary directory on normal settlement. If the files are missing, invalid, or the CLI cannot write to the folder, the task remains out of the review queue. Use the manual import route when the chosen tool cannot write there; do not expand sandbox permissions to fix it. This is an intake boundary for the app, not a sandbox for an already-authorized CLI. The exact CLI and its sandbox configuration still matter.

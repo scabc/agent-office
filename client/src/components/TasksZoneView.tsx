@@ -553,6 +553,7 @@ export const TasksZoneView: React.FC = () => {
               {selectedTask.acceptance && <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs space-y-2">
                 <h4 className="font-semibold">验收条件</h4>
                 <p className="whitespace-pre-wrap break-words">{selectedTask.acceptance}</p>
+                {Boolean(selectedTask.requires_images) && <p>必须交付图片 · 本地 CLI 自动交图或手动提交</p>}
                 {selectedTask.waiting_for && <p className="text-amber-900">待补充：{selectedTask.waiting_for}</p>}
                 {selectedTask.revision_feedback && <p>本轮返工：{selectedTask.revision_feedback}</p>}
               </div>}

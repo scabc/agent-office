@@ -35,7 +35,7 @@ export function createTasksRouter(
   });
 
   router.post('/tasks', (req, res) => {
-    const { room_id, title, description, status, priority, assignee_agent_id, department_id, source_message_id, acceptance, referenceImageIds } =
+    const { room_id, title, description, status, priority, assignee_agent_id, department_id, source_message_id, acceptance, referenceImageIds, requiresImages } =
       req.body as {
         room_id?: string;
         title?: string;
@@ -47,6 +47,7 @@ export function createTasksRouter(
         source_message_id?: string | null;
         acceptance?: string;
         referenceImageIds?: unknown;
+        requiresImages?: unknown;
       };
     if (!title || !title.trim()) {
       res.status(400).json({ error: '任务标题不能为空' });
@@ -55,6 +56,9 @@ export function createTasksRouter(
     if (acceptance !== undefined && (typeof acceptance !== 'string' || !acceptance.trim() || acceptance.length > 2000 || status && status !== 'todo')) {
       res.status(400).json({ error: '委托单需要明确验收条件，且从待办开始' });
       return;
+    }
+    if (requiresImages !== undefined && (typeof requiresImages !== 'boolean' || (requiresImages && !acceptance))) {
+      res.status(400).json({ error: '只有委托单可以指定必须交付图片' }); return;
     }
     const refs = imageRefs(referenceImageIds ?? []);
     if (!refs || (refs.length && !acceptance)) {
@@ -71,6 +75,7 @@ export function createTasksRouter(
       department_id: department_id ?? null,
       source_message_id: source_message_id ?? null,
       acceptance,
+      requires_images: requiresImages === true,
     });
     if (refs.length) repo.setCommissionReferences(created.id, refs);
     hub.broadcast({ type: 'task:created', payload: created });
@@ -185,6 +190,10 @@ export function createTasksRouter(
         (repo.getRoom(task.room_id)?.type === 'meeting' &&
           !repo.getRoom(task.room_id)?.member_agent_ids?.includes(assignee.id)))) {
       res.status(409).json({ error: '委托单必须在待办状态，并指派给本房间内在线的负责人' });
+      return;
+    }
+    if (task.requires_images && assignee?.adapter_type !== 'local_cli') {
+      res.status(409).json({ error: '自动交图目前仅支持本地 CLI；也可以手动附上交付图' });
       return;
     }
     const targetMention = assignee ? `@${assignee.name} ` : dept ? `@${dept.name} ` : '';
