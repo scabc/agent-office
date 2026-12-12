@@ -1,3 +1,52 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Agent Office V2 · 工作台</title><link rel="stylesheet" href="/ui.css"><script defer src="/connections.js"></script><script defer src="/ui.js"></script></head>
-<body><aside class="rail"><div class="brand"><i aria-hidden="true">✳</i><span>Agent Office<small>本地工作台</small></span></div><nav aria-label="工作台"></nav><div class="rail-projects" id="rail-projects"></div><details class="office"><summary>像素办公室</summary><div id="office-state"></div></details><small class="local"><b></b> 本地工作区 · V2</small></aside>
-<main class="wrap"><div id="notice" role="status" aria-live="polite"></div><div id="view"></div></main></body></html>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Agent Office V2 · 工作台</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%2314171F'/%3E%3Crect x='5' y='5' width='9' height='9' rx='1' fill='%23FFFFFF'/%3E%3Crect x='12' y='12' width='7' height='7' rx='1' fill='%2360A5FA'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/ui.css">
+  <script defer src="/connections.js"></script>
+  <script defer src="/ui.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="rail" id="rail" aria-label="主导航">
+      <div class="rail-head">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <div class="brand-text">
+            <strong>Agent Office</strong>
+            <small><span class="local-dot" aria-hidden="true"></span>本地 V2 工作台</small>
+          </div>
+        </div>
+        <button type="button" class="icon-btn rail-close" data-act="closeNav" aria-label="关闭导航"></button>
+      </div>
+
+      <nav class="rail-nav" id="rail-nav" aria-label="视图切换"></nav>
+
+      <section class="rail-projects" id="rail-projects" aria-label="项目列表"></section>
+
+      <div class="rail-foot">
+        <section class="pixel-office" id="pixel-office" aria-label="像素办公室状态"></section>
+        <button type="button" class="cmd-trigger" data-act="palette">
+          <span class="cmd-trigger-label" id="cmd-trigger-label">快捷操作</span>
+          <kbd>⌘K</kbd>
+        </button>
+      </div>
+    </aside>
+
+    <div class="rail-backdrop" id="rail-backdrop" data-act="closeNav" hidden></div>
+
+    <main class="workspace" id="workspace">
+      <header class="mobile-bar" id="mobile-bar"></header>
+      <div class="notice-wrap">
+        <div id="notice" role="status" aria-live="polite"></div>
+      </div>
+      <div id="view" class="view-root"></div>
+    </main>
+  </div>
+
+  <div id="modal-root" class="modal-root" hidden></div>
+</body>
+</html>
