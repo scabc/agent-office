@@ -1096,6 +1096,7 @@ export class OfficeRepo {
     acceptance?: string | null;
     requires_images?: boolean;
     reviewer_agent_id?: string | null;
+    auto_review?: boolean;
   }): TaskItem {
     const id = `task-${crypto.randomUUID()}`;
     const now = new Date().toISOString();
@@ -1103,8 +1104,8 @@ export class OfficeRepo {
       .prepare(
         `INSERT INTO tasks (
           id, room_id, title, description, status, priority, assignee_agent_id,
-          department_id, source_message_id, deliverable_summary, created_at, updated_at, acceptance, requires_images, reviewer_agent_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          department_id, source_message_id, deliverable_summary, created_at, updated_at, acceptance, requires_images, reviewer_agent_id, auto_review
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -1122,6 +1123,7 @@ export class OfficeRepo {
         input.acceptance?.trim() || null,
         input.requires_images ? 1 : 0,
         input.reviewer_agent_id ?? null,
+        input.auto_review ? 1 : 0,
       );
     return this.getTask(id)!;
   }
@@ -1244,6 +1246,14 @@ export class OfficeRepo {
       `SELECT receipt_id, evidence, requested_changes, decision, review_note, created_at, images_json, origin, pins_json
        FROM commission_deliveries WHERE task_id = ? ORDER BY rowid DESC LIMIT 50`,
     ).all(id)).map(({ images_json, pins_json, ...row }) => ({ ...row, images: images_json ? JSON.parse(images_json) : [], pins: pins_json ? JSON.parse(pins_json) : [] }));
+  }
+
+  markRelayStartBlocked(id: string, receiptId: string, reason: string): TaskItem | undefined {
+    const r = this.db.prepare(`UPDATE tasks SET relay_state='blocked', last_error=?, updated_at=?
+      WHERE id=? AND status='review' AND relay_state='ready' AND active_run_id IS NULL
+      AND receipt_message_id=? AND relay_receipt_id=?`)
+      .run(reason, new Date().toISOString(), id, receiptId, receiptId);
+    return Number(r.changes) ? this.getTask(id) : undefined;
   }
 
   claimRelayReview(id: string, receiptId: string, runId: string): TaskItem | undefined {

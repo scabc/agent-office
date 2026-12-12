@@ -1,6 +1,8 @@
 <div align="center">
 
 # Agent Office
+[Try a commission without an API key · npm run demo](docs/try-working-desk.md)
+
 
 **Local-First Multi-Agent Group Chat & 2.5D Isometric Pixel Office**
 

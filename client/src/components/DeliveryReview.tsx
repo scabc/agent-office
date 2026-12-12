@@ -125,7 +125,7 @@ function ReviewDialog({ task, close }: { task: TaskItem; close: () => void }) {
           {isCurrent && task.reviewer_agent_id && <section className="dr-submit">
             <h3>独立复核 · {reviewer?.name ?? '成员已移除'}</h3>
             <p>{task.relay_report || (task.relay_state === 'running' ? '复核运行中，尚未收到有效结论' :
-              task.relay_state === 'blocked' ? task.last_error : '制作已交付，等待你确认送复核。')}</p>
+              task.relay_state === 'blocked' ? task.last_error : task.auto_review ? '制作已交付；如果自动接棒未启动，可以手动送复核。' : '制作已交付，等待你确认送复核。')}</p>
             {waitingReview && <button type="button" className="dr-button" disabled={busy || Boolean(task.active_run_id)} onClick={()=>void relay()}>
               {task.relay_state === 'blocked' ? '只重试复核' : '送交复核'}
             </button>}

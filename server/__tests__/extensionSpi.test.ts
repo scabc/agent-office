@@ -22,7 +22,7 @@ afterEach(async () => {
 });
 
 describe('Extension SPI v1 & feature completeness fixes', () => {
-  it('supports schema v6 extension_kv persistence, validation, and wipe cleanup', async () => {
+  it('supports extension_kv persistence, validation, and wipe cleanup', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ao-ext-kv-'));
     cleanups.push(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
@@ -30,7 +30,7 @@ describe('Extension SPI v1 & feature completeness fixes', () => {
     cleanups.push(() => app.close());
 
     expect(app.repo.getSchemaVersion()).toBe(CURRENT_SCHEMA_VERSION);
-    expect(CURRENT_SCHEMA_VERSION).toBe(6);
+    expect(CURRENT_SCHEMA_VERSION).toBe(7);
 
     const base = `http://127.0.0.1:${app.port}`;
     const putRes = await fetch(`${base}/api/extensions/kv/cron.scheduler/nightly-digest`, {

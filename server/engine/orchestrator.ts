@@ -1329,15 +1329,15 @@ export class Orchestrator {
                 const allAgents = waveAllAgents;
                 const allDepartments = waveAllDepartments;
                 const dept = allDepartments.find((d) => d.id === freshAgent.department_id);
-                const recentMessages = this.repo.listMessages(roomId, 30);
+                const recentMessages = opts?.reviewOnly ? [] : this.repo.listMessages(roomId, 30);
                 const cliPathOverrides = waveCliPathOverrides;
-                const memories = this.repo.getRelevantMemoriesForAgent(
+                const memories = opts?.reviewOnly ? [] : this.repo.getRelevantMemoriesForAgent(
                   freshAgent.id,
                   freshAgent.department_id,
                   12,
                   { roomId, maxChars: 2400 },
                 );
-                if (this.extensions?.hasMemoryProviders()) {
+                if (!opts?.reviewOnly && this.extensions?.hasMemoryProviders()) {
                   const extHits = await this.extensions.searchExternalMemories({
                     roomId,
                     agentId: freshAgent.id,
@@ -1364,7 +1364,7 @@ export class Orchestrator {
                     });
                   }
                 }
-                const assignedTasks = this.repo.listOpenTasksForAgent(freshAgent.id, 6);
+                const assignedTasks = opts?.reviewOnly ? [] : this.repo.listOpenTasksForAgent(freshAgent.id, 6);
 
                 this.setAndBroadcastStatus(freshAgent.id, 'thinking');
 
@@ -1375,7 +1375,7 @@ export class Orchestrator {
                 const expectedDir = freshAgent.config.workingDir || null;
                 const startSessionGen = this.getSessionGeneration(roomId, freshAgent.id);
                 const storedSession =
-                  freshAgent.adapter_type === 'local_cli' && freshAgent.config.cliSessionResume !== false
+                  !opts?.reviewOnly && freshAgent.adapter_type === 'local_cli' && freshAgent.config.cliSessionResume !== false
                     ? this.repo.getCliSession(roomId, freshAgent.id)
                     : undefined;
                 const resumeSessionId =
@@ -1460,7 +1460,7 @@ export class Orchestrator {
                     resumeSessionId,
                     onSessionInvalidated: () => {
                       if (
-                        !this.admissionPaused &&
+                        !opts?.reviewOnly && !this.admissionPaused &&
                         flowGen === this.runGeneration &&
                         this.getSessionGeneration(roomId, freshAgent.id) === startSessionGen
                       ) {
@@ -1560,7 +1560,7 @@ export class Orchestrator {
                 this.hub.broadcast({ type: 'message:stream_done', payload: { tempId } });
 
                 if (
-                  freshAgent.adapter_type === 'local_cli' &&
+                  !opts?.reviewOnly && freshAgent.adapter_type === 'local_cli' &&
                   freshAgent.config.cliSessionResume !== false &&
                   this.getSessionGeneration(roomId, freshAgent.id) === startSessionGen
                 ) {

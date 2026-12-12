@@ -35,7 +35,7 @@ export function createTasksRouter(
   });
 
   router.post('/tasks', (req, res) => {
-    const { room_id, title, description, status, priority, assignee_agent_id, department_id, source_message_id, acceptance, referenceImageIds, requiresImages, reviewerAgentId } =
+    const { room_id, title, description, status, priority, assignee_agent_id, department_id, source_message_id, acceptance, referenceImageIds, requiresImages, reviewerAgentId, autoReview } =
       req.body as {
         room_id?: string;
         title?: string;
@@ -49,6 +49,7 @@ export function createTasksRouter(
         referenceImageIds?: unknown;
         requiresImages?: unknown;
         reviewerAgentId?: unknown;
+        autoReview?: unknown;
       };
     if (!title || !title.trim()) {
       res.status(400).json({ error: '任务标题不能为空' });
@@ -72,6 +73,13 @@ export function createTasksRouter(
         || (room?.type === 'meeting' && !room.member_agent_ids?.includes(reviewer.id)))) {
       res.status(400).json({error:'请为两棒委托选不同的制作和复核成员'});return;
     }
+    if (reviewer && (requiresImages || refs.length) && !['anthropic','gemini','openai_compat'].includes(reviewer.adapter_type)) {
+      res.status(400).json({error:'此委托包含图片，复核员需要支持图像输入'});return;
+    }
+    if (autoReview !== undefined && (typeof autoReview !== 'boolean' ||
+        (autoReview && (!reviewer || reviewer.adapter_type !== 'local_cli' || requiresImages || refs.length)))) {
+      res.status(400).json({error:'自动接棒仅用于不带图片的本地 CLI 复核'});return;
+    }
     const created = repo.createTask({
       room_id: room_id || 'room-main',
       title: title.trim(),
@@ -84,6 +92,7 @@ export function createTasksRouter(
       acceptance,
       requires_images: requiresImages === true,
       reviewer_agent_id: reviewer?.id,
+      auto_review: autoReview === true,
     });
     if (refs.length) repo.setCommissionReferences(created.id, refs);
     hub.broadcast({ type: 'task:created', payload: created });
@@ -162,36 +171,40 @@ export function createTasksRouter(
     if (!refs?.length || typeof evidence !== 'string' || !evidence.trim() || evidence.length > 16000) {
       res.status(400).json({ error: '请提交图片与简短的交付说明' }); return;
     }
+    const prior = repo.getTask(req.params.id);
+    if (prior?.reviewer_agent_id) {
+      const reviewer = repo.getAgentPublic(prior.reviewer_agent_id);
+      if (!reviewer || !['anthropic','gemini','openai_compat'].includes(reviewer.adapter_type)) {
+        res.status(409).json({error:'此委托的复核员不能读取图片，未提交新版本'});return;
+      }
+    }
     const task = repo.submitCommissionImages(req.params.id, refs, evidence.trim());
     if (!task) { res.status(409).json({ error: '只有未运行的待办委托可以手动提交新版本' }); return; }
     hub.broadcast({ type: 'task:updated', payload: task });
     res.status(201).json({ task });
   });
 
-  router.post('/tasks/:id/relay-review', (req, res) => {
-    const task = repo.getTask(req.params.id);
-    const {receiptId} = req.body ?? {};
+  function startReview(taskId: string, receiptId: string, automatic = false) {
+    const task = repo.getTask(taskId);
     const reviewer = task?.reviewer_agent_id ? repo.getAgentPublic(task.reviewer_agent_id) : undefined;
     const room = task && repo.getRoom(task.room_id);
-    if (!task || !reviewer || task.assignee_agent_id === reviewer.id || !room || typeof receiptId !== 'string' ||
+    if (!task || !reviewer || task.assignee_agent_id === reviewer.id || !room ||
         (room.type === 'meeting' && !room.member_agent_ids?.includes(reviewer.id))) {
-      res.status(409).json({error:'找不到可以接棒的复核员或当前交付'}); return;
+      return {error:'找不到可以接棒的复核员或当前交付'};
     }
-    if (reviewer.status === 'offline') {res.status(409).json({error:'复核员离线，制作交付已保留'});return;}
+    if (reviewer.status === 'offline') return {error:'复核员离线，制作交付已保留'};
     const artifact = repo.listCommissionDeliveries(task.id).find(v => v.receipt_id === receiptId);
-    if (!artifact) {res.status(409).json({error:'交付版本已改变'});return;}
+    if (!artifact) return {error:'交付版本已改变'};
     const refs = [...repo.listCommissionReferenceIds(task.id), ...(artifact.images ?? []).map(a=>a.id)];
+    if (automatic && (reviewer.adapter_type !== 'local_cli' || refs.length)) return {error:'需要手动确认送复核'};
     const resolved = [...new Set(refs)].map(id => uploads.getAttachmentRef(id))
       .filter((ref):ref is AttachmentRef => Boolean(ref?.isImage));
-    if (resolved.length !== new Set(refs).size) {
-      res.status(409).json({error:'复核需要的本地图片已缺失'});return;
-    }
-    if (resolved.length && !['anthropic','gemini','openai_compat'].includes(reviewer.adapter_type)) {
-      res.status(409).json({error:'图片复核需选择支持图像输入的 API 适配器；当前复核员不会收到图片'});return;
-    }
+    if (resolved.length !== new Set(refs).size) return {error:'复核需要的本地图片已缺失'};
+    if (resolved.length && !['anthropic','gemini','openai_compat'].includes(reviewer.adapter_type))
+      return {error:'图片复核需选择支持图像输入的 API 适配器；当前复核员不会收到图片'};
     const runId='review-'+crypto.randomUUID();
     const claimed=repo.claimRelayReview(task.id,receiptId,runId);
-    if (!claimed) {res.status(409).json({error:'该版本正在复核或不可重试'});return;}
+    if (!claimed) return {error:'该版本正在复核或不可重试'};
     hub.broadcast({type:'task:updated',payload:claimed});
     const prompt = [
       '你是独立复核员，只检查交付，不重做、不改文件、不调用外部写入操作。',
@@ -201,7 +214,14 @@ export function createTasksRouter(
       '收到材料并完成检查后，在最后一行输出 OFFICE_REVIEW: {"verdict":"pass","findings":"可核对的理由"}，或使用 changes 表示建议修改。无法检查的部分直说。',
     ].join('\n');
     orchestrator.dispatchRelayReview(claimed,runId,prompt,resolved);
-    res.status(202).json({task:claimed,runId});
+    return {task:claimed,runId};
+  }
+
+  router.post('/tasks/:id/relay-review', (req, res) => {
+    const {receiptId} = req.body ?? {};
+    if (typeof receiptId !== 'string') {res.status(400).json({error:'请指定要复核的版本'});return;}
+    const result = startReview(req.params.id,receiptId);
+    res.status(result.error ? 409 : 202).json(result);
   });
 
   router.post('/tasks/:id/review', (req, res) => {
@@ -274,6 +294,13 @@ export function createTasksRouter(
     const brief = `请推进任务「${task.title}」${task.description ? `：${task.description}` : ''}`;
     const revision = task.revision_feedback ? repo.listCommissionDeliveries(task.id)
       .find(r => r.decision === 'revise') : undefined;
+    const revisionImageIds = [...new Set(revision?.pins?.map(p => p.imageId))];
+    const supportsImageReview = Boolean(assignee && ['anthropic','gemini','openai_compat'].includes(assignee.adapter_type));
+    const revisionImages = supportsImageReview ? revisionImageIds.map(id=>uploads.getAttachmentRef(id))
+      .filter((ref): ref is AttachmentRef => Boolean(ref?.isImage)) : [];
+    if (supportsImageReview && revisionImages.length !== revisionImageIds.length) {
+      res.status(409).json({error:'返工所需的批注图片已缺失；没有重新派单'});return;
+    }
     const pinNotes = revision?.pins?.map(p => {
       const image = revision.images?.find(a => a.id === p.imageId);
       return `- ${image?.name ?? '图片'} · 从左上起 ${Math.round(p.x*100)}% 横 / ${Math.round(p.y*100)}% 纵：${p.note}`;
@@ -287,6 +314,7 @@ export function createTasksRouter(
       task.revision_feedback ? `本轮返工：${task.revision_feedback}。保留未要求改动的内容。
 上一轮交付：${task.deliverable_summary ?? '无'}` : '',
       pinNotes ? '被退回版本的定位批注：\n' + pinNotes : '',
+      pinNotes ? supportsImageReview ? '附件末尾是含批注的旧版原图。' : '本接入方式未传送批注原图。如仅凭文件名和坐标不能确认位置，请在原委托提出问题，不要重做整套。' : '',
       '完成时在正文后输出一行 OFFICE_RECEIPT: {"kind":"deliver","evidence":"可核对的成果正文或链接"}。',
       '缺资料、权限或仍在等待同事时请输出 OFFICE_RECEIPT: {"kind":"wait","reason":"具体在等什么"}。如果需要用户决定，用具体问句作为 reason 并加 "question":true，可选附 options（最多三项短答案）。只回复收到不是交付。',
     ].filter(Boolean).join('\n') : targetMention + brief;
@@ -301,7 +329,17 @@ export function createTasksRouter(
 
     const references = repo.listCommissionReferenceIds(task.id).map((id) => uploads.getAttachmentRef(id))
       .filter((ref): ref is AttachmentRef => Boolean(ref?.isImage));
-    const { userMessage } = orchestrator.dispatchTaskRun(claimed, runId, dispatchPrompt, references);
+    const { userMessage, processingPromise } = orchestrator.dispatchTaskRun(claimed, runId, dispatchPrompt, [...new Map([...references,...revisionImages].map(ref=>[ref.id,ref])).values()]);
+    if (claimed.auto_review) void processingPromise.then(() => {
+      const saved = repo.getTask(claimed.id);
+      if (saved?.auto_review && saved.relay_state === 'ready' && saved.status === 'review' && saved.relay_receipt_id) {
+        const result = startReview(saved.id, saved.relay_receipt_id, true);
+        if (result.error) {
+          const blocked = repo.markRelayStartBlocked(saved.id, saved.relay_receipt_id, result.error);
+          if (blocked) hub.broadcast({type:'task:updated',payload:blocked});
+        }
+      }
+    }).catch(() => { /* No background retries; manual review stays available. */ });
     res.status(202).json({ ok: true, task: claimed, runId, message: userMessage });
   });
 

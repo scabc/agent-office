@@ -1,6 +1,8 @@
 <div align="center">
 
 # Agent Office
+[免密钥试跑一单 · npm run demo](docs/try-working-desk.md)
+
 
 **本地优先的多 Agent 群聊与 2.5D 像素办公室协作工作台**
 

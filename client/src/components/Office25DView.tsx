@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import type { AgentPublic } from '@shared/types';
+import { DeliveryReview } from './DeliveryReview';
+import type { AgentPublic, TaskItem } from '@shared/types';
 import { api } from '../api/client';
 import { OfficeAnimEngine, type AnimStateKind } from '../office/animStateMachine';
 import { computeOfficeLayout } from '../office/layout';
@@ -17,6 +18,41 @@ import {
   ZoomInIcon,
   ZoomOutIcon,
 } from './icons';
+
+type DeskJob = { task: TaskItem; label: string; priority: number; delivery: boolean };
+
+// The animation shows presence, not proof of a handoff. A reviewer becomes active
+// only on a current delivery; returned work belongs to its maker again.
+function projectJobs(tasks: TaskItem[]) {
+  const jobs = new Map<string, DeskJob[]>();
+  for (const task of tasks) {
+    if (task.status === 'done') continue;
+    const delivery = Boolean(task.status === 'review' && task.acceptance && task.receipt_message_id);
+    function add(agentId: string | null | undefined, label: string, priority: number) {
+      if (!agentId) return;
+      const list = jobs.get(agentId) ?? [];
+      list.push({ task, label, priority, delivery });
+      jobs.set(agentId, list);
+    }
+    const maker = task.assignee_agent_id;
+    if (delivery && task.reviewer_agent_id) {
+      const reviewer = task.reviewer_agent_id;
+      add(maker, '制作已交付', 4);
+      switch (task.relay_state) {
+        case 'blocked': add(reviewer, '复核受阻', 0); break;
+        case 'running': add(reviewer, '复核中', 2); break;
+        case 'reported': add(reviewer, '已复核 · 待验收', 1); break;
+        default: add(reviewer, '待送复核', 1);
+      }
+    } else if (task.status === 'review') add(maker, delivery ? '待验收' : '待审查', 1);
+    else if (task.active_run_id) add(maker, task.revision_feedback ? '返修中' : '制作中', 2);
+    else if (task.waiting_for) add(maker, '待补充', 0);
+    else if (task.last_error) add(maker, '执行受阻', 0);
+    else add(maker, task.status === 'todo' ? '尚未派发' : '待继续', 3);
+  }
+  for (const list of jobs.values()) list.sort((a, b) => a.priority - b.priority);
+  return jobs;
+}
 
 const ANIM_STATUS_LABEL: Record<AnimStateKind, string> = {
   idle: '休息区',
@@ -213,9 +249,11 @@ export const Office25DView: React.FC = React.memo(() => {
         .find((m) => m.sender_type === 'agent' && m.sender_id === agent.id);
       if (latestAgentMsg) {
         focusMessage(latestAgentMsg.id);
+      } else {
+        setViewMode('split');
       }
     },
-    [selectAgent, focusMessage],
+    [selectAgent, focusMessage, setViewMode],
   );
 
   const layoutRef = useRef(layout);
@@ -422,7 +460,7 @@ export const Office25DView: React.FC = React.memo(() => {
 
     if (liveHit) {
       setShowMeetingPopover(false);
-      openAgentConversation(liveHit.desk.agent);
+      selectAgent(liveHit.desk.agent.id);
       return;
     }
 
@@ -438,7 +476,7 @@ export const Office25DView: React.FC = React.memo(() => {
 
     if (deskHit) {
       setShowMeetingPopover(false);
-      openAgentConversation(deskHit.agent);
+      selectAgent(deskHit.agent.id);
       return;
     }
 
@@ -460,7 +498,10 @@ export const Office25DView: React.FC = React.memo(() => {
   const loungeAgentsCount = agents.filter((a) => a.status === 'idle').length;
   const onlineAgentsCount = agents.filter((a) => a.status !== 'offline').length;
   const selectedAgent = agents.find((a) => a.id === selectedAgentId);
-  const selectedCommission = selectedAgent && tasks.find((t) => t.assignee_agent_id === selectedAgent.id && t.acceptance && t.status !== 'done');
+  const jobs = useMemo(() => projectJobs(tasks), [tasks]);
+  const selectedJobs = selectedAgent && jobs.get(selectedAgent.id);
+  const [reviewId, setReviewId] = useState<string | null>(null);
+  const reviewTask = reviewId && tasks.find((task) => task.id === reviewId);
   void overlayTick;
 
   return (
@@ -497,6 +538,12 @@ export const Office25DView: React.FC = React.memo(() => {
         }}
       />
 
+      {reviewTask && (
+        <div onClick={e => e.stopPropagation()} onPointerDown={e => e.stopPropagation()}>
+          <DeliveryReview task={reviewTask} close={() => setReviewId(null)} />
+        </div>
+      )}
+
       {/* Top-left Swarm Status Summary Chip */}
       <div
         onClick={(e) => e.stopPropagation()}
@@ -526,18 +573,18 @@ export const Office25DView: React.FC = React.memo(() => {
       {selectedAgent && !showMeetingPopover && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="ao-surface-chip ao-enter-modal absolute top-3 right-3 h-8 px-2 flex items-center gap-1.5 z-10 text-[11px]"
+          onPointerDown={e => e.stopPropagation()}
+          className="ao-surface-card ao-enter-modal absolute top-14 right-3 max-w-[calc(100%-1.5rem)] w-80 p-2 z-10 text-[11px] cursor-default"
+        >
+          <div className="flex items-center gap-1.5 flex-wrap"
         >
           <span
             className="w-2 h-2 rounded-full shrink-0 ml-1"
             style={{ backgroundColor: selectedAgent.color }}
           />
           <span className="font-semibold text-gray-900 pr-1">{selectedAgent.name}</span>
-          {selectedCommission && <button type="button"
-            className="h-6 max-w-64 truncate rounded bg-emerald-50 px-2 text-emerald-900"
-            onClick={() => openTaskInBoard(selectedCommission.id)}>
-            {selectedCommission.status === 'review' ? '查看交付' : '打开委托'} · {selectedCommission.title}
-          </button>}
+          <button type="button" className="h-6 px-2 rounded hover:bg-black/5"
+            onClick={() => openAgentConversation(selectedAgent)}>对话</button>
           <button
             type="button"
             onClick={() => appendMentionToComposer(selectedAgent.name)}
@@ -566,6 +613,21 @@ export const Office25DView: React.FC = React.memo(() => {
             <StudioAddIcon size={12} />
             <span>Studio</span>
           </button>
+          <button type="button" className="p-1 ml-auto" aria-label="收起工位" onClick={() => selectAgent(null)}>
+            <CloseIcon size={12}/>
+          </button>
+          </div>
+          <div className="mt-2 border-t border-gray-200 overflow-y-auto max-h-44">
+            {selectedJobs ? selectedJobs.map(({ task, label, priority, delivery }) => (
+              <button key={task.id} type="button" title={task.title}
+                onClick={() => delivery ? setReviewId(task.id) : openTaskInBoard(task.id)}
+                className="w-full flex items-center gap-2 text-left py-2 px-1 rounded hover:bg-black/5">
+                <span className={priority <= 1 ? 'text-amber-800' : 'text-emerald-800'}>{label}</span>
+                <span className="flex-1 truncate font-medium">{task.title}</span>
+                <span className="text-gray-500">{delivery ? '看交付' : '看任务'} ›</span>
+              </button>
+            )) : <p className="pt-2 px-1 text-gray-500">暂无未完成任务</p>}
+          </div>
         </div>
       )}
 
@@ -693,6 +755,8 @@ export const Office25DView: React.FC = React.memo(() => {
             const liveAction = isWorking ? agentLiveAction[agent.id] : undefined;
             const isError = animState === 'error';
             const isSelected = selectedAgentId === agent.id;
+            const assignments = jobs.get(agent.id);
+            const lead = assignments?.[0];
 
             const remainPct = Math.max(
               0,
@@ -760,7 +824,7 @@ export const Office25DView: React.FC = React.memo(() => {
                     if (isWaiting && pending) {
                       openApprovalInGovernance(pending.id);
                     } else {
-                      openAgentConversation(agent);
+                      selectAgent(agent.id);
                     }
                   }}
                   style={{
@@ -788,7 +852,8 @@ export const Office25DView: React.FC = React.memo(() => {
                   />
                   <span className="font-semibold">{agent.name}</span>
                   <span className="text-[10px] text-gray-500">
-                    · {liveAction || ANIM_STATUS_LABEL[animState]}
+                    · {isWaiting || !lead ? liveAction || ANIM_STATUS_LABEL[animState] : lead.label}
+                    {assignments && assignments.length > 1 && !isWaiting && ` +${assignments.length - 1}`}
                   </span>
                 </button>
               </React.Fragment>

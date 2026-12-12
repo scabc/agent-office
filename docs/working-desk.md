@@ -34,3 +34,5 @@ Optionally choose a second agent before dispatch. Once production submits a vers
 ### Position-specific image feedback
 
 Open a current image delivery, enable **在图上批注**, then click the image (keyboard activation adds a center point). Add text to each pin and return the version. Points are stored as normalized image coordinates, bound to the submitted attachment and receipt. The old version retains its pins in comparison; they are not mapped onto a new crop or image. The next production run receives image names, positions and feedback in its brief; this does not imply layer recognition or an automatic localized edit.
+
+An optional, explicit text-only automatic handoff is available for a chosen local CLI reviewer. It starts once after a successful production delivery, not after a reply without a delivery, and does not automatically retry or accept. Image deliveries and API-based review retain the manual handoff. A CLI labelled local may use its own provider; check its configuration before routing private content.

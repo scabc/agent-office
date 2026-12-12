@@ -13,7 +13,7 @@ it('keeps the production delivery across offline and interrupted review, and ret
   const maker=path.join(dir,'make.mjs'), reviewer=path.join(dir,'review.mjs');
   fs.writeFileSync(maker,`import fs from 'node:fs';fs.appendFileSync(${JSON.stringify(count)},'1');console.log('OFFICE_RECEIPT: {"kind":"deliver","evidence":"制作成果 A 保留图形"}');`);
   fs.writeFileSync(reviewer,`import fs from 'node:fs';let input='';process.stdin.on('data',d=>input+=d);
-    process.stdin.on('end',()=>{if(!input.includes('制作成果 A 保留图形'))process.exit(9);
+    process.stdin.on('end',()=>{if(!input.includes('制作成果 A 保留图形')||input.includes('UNRELATED_ROOM_CONTEXT'))process.exit(9);
       if(!fs.existsSync(${JSON.stringify(fast)})){setInterval(()=>{},1000);return;}
       console.log('OFFICE_REVIEW: {"verdict":"pass","findings":"对照条件，图形未改"}');});`);
   try {
@@ -21,6 +21,7 @@ it('keeps the production delivery across offline and interrupted review, and ret
     const add=(name:string,script:string)=>app!.repo.createAgent({name,department_id:'dept-eng',color:'#335544',adapter_type:'local_cli',
       config:{cliPreset:'custom',cliCommand:process.execPath,cliArgs:[script]}});
     const a=add('Maker',maker), b=add('Reviewer',reviewer);
+    app.repo.createMessage({room_id:'room-main',sender_type:'user',sender_id:'user',kind:'text',content:'UNRELATED_ROOM_CONTEXT'});
     const post=(suffix:string,body?:unknown)=>fetch(`http://127.0.0.1:${app!.port}/api/tasks`+suffix,{
       method:'POST',headers:{'content-type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
     const {task}=await (await post('',{title:'两棒测试',acceptance:'保持图形',assignee_agent_id:a.id,reviewerAgentId:b.id})).json() as {task:TaskItem};
@@ -48,5 +49,30 @@ it('keeps the production delivery across offline and interrupted review, and ret
     expect(fs.readFileSync(count,'utf8')).toBe('1');
     expect(app.repo.listCommissionDeliveries(task.id)).toHaveLength(1);
     expect((await post(id+'/review',{receiptId,decision:'accept'})).status).toBe(200);
+    const automatic = await post('',{title:'自动接棒',acceptance:'保持图形',assignee_agent_id:a.id,reviewerAgentId:b.id,autoReview:true});
+    expect(automatic.status).toBe(201);
+    const automaticId=(await automatic.json() as {task:TaskItem}).task.id;
+    expect((await post('/'+automaticId+'/dispatch')).status).toBe(202);
+    await expect.poll(()=>app!.repo.getTask(automaticId)?.relay_state).toBe('reported');
+    expect(app.repo.getTask(automaticId)?.status).toBe('review');
+    expect(fs.readFileSync(count,'utf8')).toBe('11');
+    const out = await post('',{title:'离线自动接棒',acceptance:'保持图形',assignee_agent_id:a.id,reviewerAgentId:b.id,autoReview:true});
+    const offlineId=(await out.json() as {task:TaskItem}).task.id;
+    app.repo.setAgentStatus(b.id,'offline');
+    expect((await post('/'+offlineId+'/dispatch')).status).toBe(202);
+    await expect.poll(()=>app!.repo.getTask(offlineId)?.relay_state).toBe('blocked');
+    expect(app.repo.getTask(offlineId)?.last_error).toContain('离线');
+
+    const ref = app.uploads.saveUpload({name:'参考.png',mimeType:'image/png',base64Data:
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aBugAAAAASUVORK5CYII='});
+    const manual = await post('',{title:'文本复核',acceptance:'核对说明',assignee_agent_id:a.id,reviewerAgentId:b.id});
+    const manualId=(await manual.json() as {task:TaskItem}).task.id;
+    expect((await post('/'+manualId+'/deliveries',{imageIds:[ref.id],evidence:'试交图片'})).status).toBe(409);
+    expect(app.repo.getTask(manualId)?.status).toBe('todo');
+    expect((await post('',{title:'只有图片参考',acceptance:'核对说明',assignee_agent_id:a.id,
+      reviewerAgentId:b.id,referenceImageIds:[ref.id]})).status).toBe(400);
+    expect((await post('',{title:'图像自动送审',acceptance:'保持图形',assignee_agent_id:a.id,
+      reviewerAgentId:b.id,autoReview:true,requiresImages:true})).status).toBe(400);
+
   } finally {await app?.close();fs.rmSync(dir,{recursive:true,force:true});}
 },12000);

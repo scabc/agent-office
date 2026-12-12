@@ -243,6 +243,7 @@ export const api = {
     referenceImageIds?: string[];
     requiresImages?: boolean;
     reviewerAgentId?: string;
+    autoReview?: boolean;
     room_id?: string;
     title: string;
     description?: string;

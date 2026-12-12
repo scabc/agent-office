@@ -4,7 +4,7 @@ import { plainRow, plainRows } from './client.ts';
 import { defaultBaseUrlForAdapter, isSafeStoredKeyTargetUrl, type SecretsStore } from './secrets.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
 
-export const CURRENT_SCHEMA_VERSION = 6;
+export const CURRENT_SCHEMA_VERSION = 7;
 
 function ensureColumn(db: DatabaseSync, table: string, column: string, ddlType: string): void {
   const cols = plainRows<{ name: string }>(db.prepare(`PRAGMA table_info(${table})`).all());
@@ -190,6 +190,7 @@ export function initSchemaAndSeed(db: DatabaseSync, secrets?: SecretsStore): voi
   ensureColumn(db, 'tasks', 'active_run_id', 'TEXT');
   ensureColumn(db, 'tasks', 'last_error', 'TEXT');
   ensureColumn(db, 'tasks', 'requires_images', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'tasks', 'auto_review', 'INTEGER NOT NULL DEFAULT 0');
   for (const col of ['reviewer_agent_id', 'relay_state', 'relay_receipt_id', 'relay_report']) ensureColumn(db, 'tasks', col, 'TEXT');
   ensureColumn(db, 'tasks', 'clarification_options', 'TEXT');
   ensureColumn(db, 'tasks', 'clarification_reply', 'TEXT');
@@ -224,6 +225,7 @@ export function initSchemaAndSeed(db: DatabaseSync, secrets?: SecretsStore): voi
   upsertVersion.run(4, 'durable_runs_and_auditable_memory', now);
   upsertVersion.run(5, 'cli_session_persistence', now);
   upsertVersion.run(6, 'extension_kv_and_capability_spi', now);
+  upsertVersion.run(7, 'working_desk_deliveries_and_review', now);
 
   // Seed default rooms and departments if empty
   const countRow = plainRow<{ cnt: number }>(

@@ -245,6 +245,7 @@ export interface TaskItem {
   acceptance?: string | null;
   requires_images?: number;
   reviewer_agent_id?: string | null;
+  auto_review?: number;
   relay_state?: 'ready' | 'running' | 'blocked' | 'reported' | null;
   relay_receipt_id?: string | null;
   relay_report?: string | null;

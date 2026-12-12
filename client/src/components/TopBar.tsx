@@ -147,6 +147,17 @@ export const TopBar: React.FC = React.memo(() => {
 
       {/* Centre: Current Zone View Switcher */}
       <div className="flex items-center justify-center">
+        {activeZone === 'desk' && (
+          <div className="ao-segmented" role="group" aria-label="工作台快捷入口">
+            <button type="button" className="ao-segmented-item" onClick={() => setViewMode('office')}
+              onFocus={() => preloadOffice25DView()} onMouseEnter={() => preloadOffice25DView()}>
+              <OfficeViewIcon size={14}/> 像素办公室
+            </button>
+            <button type="button" className="ao-segmented-item" onClick={() => setViewMode('chat')}>
+              <ChatViewIcon size={14}/> 团队聊天
+            </button>
+          </div>
+        )}
         {activeZone === 'collab' && (
           <div className="ao-segmented" role="group" aria-label="协作视图切换">
             {collabViews.map(({ id, label, Icon }) => {

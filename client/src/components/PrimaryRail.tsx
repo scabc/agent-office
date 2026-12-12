@@ -10,6 +10,7 @@ import {
   CollapseIcon,
   ExpandIcon,
   LockIcon,
+  OverviewIcon,
   ZoneAssetsIcon,
   ZoneCollabIcon,
   ZoneGovernanceIcon,
@@ -46,7 +47,7 @@ export const PrimaryRail: React.FC = React.memo(() => {
     badgeTone?: 'amber' | 'neutral';
     Icon: React.FC<{ size?: number; active?: boolean }>;
   }[] = [
-    { id: 'desk', label: '工作台', Icon: ZoneTasksIcon },
+    { id: 'desk', label: '工作台', Icon: OverviewIcon },
     { id: 'collab', label: '协作', Icon: ZoneCollabIcon },
     {
       id: 'tasks',

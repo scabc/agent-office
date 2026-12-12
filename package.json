@@ -28,6 +28,7 @@
     "mcp"
   ],
   "scripts": {
+    "demo": "npm run build && node --import tsx scripts/desk-demo.ts",
     "dev": "concurrently -k -n server,web -c cyan,green \"tsx watch server/index.ts\" \"vite\"",
     "build": "tsc --noEmit && vite build",
     "start": "NODE_ENV=production tsx server/index.ts",

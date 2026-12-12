@@ -29,6 +29,7 @@ export function WorkingDesk() {
   const missingCriterion = Boolean(brief.trim() && !criterion);
   const [owner, setOwner] = useState('');
   const [reviewer, setReviewer] = useState('');
+  const [autoReview, setAutoReview] = useState(false);
   const [busy, setBusy] = useState<'draft' | 'dispatch' | null>(null);
   const sending = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -47,7 +48,7 @@ export function WorkingDesk() {
     (room?.type !== 'meeting' || room.member_agent_ids?.includes(a.id)));
   const assignee = eligible.find(a => a.id === owner);
   const reviewerEligible = !reviewer || eligible.some(a=>a.id===reviewer && a.id!==owner &&
-    (!requiresImages || ['anthropic','gemini','openai_compat'].includes(a.adapter_type)));
+    (!(requiresImages || referenceFiles.length) || ['anthropic','gemini','openai_compat'].includes(a.adapter_type)));
   const dispatchBlock = !reviewerEligible ? '请重选复核员。' : !assignee ? '选好负责人即可派单，暂时不选也能存草稿。' :
     requiresImages && assignee.adapter_type !== 'local_cli' ? '自动交图需要本地 CLI；可先存草稿。' : '';
   const drafts = tasks.filter(t => t.acceptance && t.status === 'todo' && !t.active_run_id && !t.last_error && !t.waiting_for);
@@ -64,16 +65,17 @@ export function WorkingDesk() {
     if (sending.current) return;
     const intent = (e.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'dispatch' ? 'dispatch' : 'draft';
     const text = brief.trim();
-    if (!text || !criterion || (intent === 'dispatch' && dispatchBlock)) return;
+    const automaticallyReview = autoReview && !requiresImages && !referenceFiles.length && eligible.some(a=>a.id===reviewer && a.adapter_type==='local_cli');
+    if (!text || !criterion || !reviewerEligible || (intent === 'dispatch' && dispatchBlock)) return;
     sending.current = true; setBusy(intent); setFormError('');
     try {
       const refs = await uploadCommissionImages(referenceFiles);
       const { task } = await api.createTask({
         room_id: roomId, source_message_id: source?.id, title: text.split('\n')[0].slice(0, 90), description: text,
-        acceptance: criterion, assignee_agent_id: assignee?.id ?? null, reviewerAgentId: reviewer || undefined,
+        acceptance: criterion, assignee_agent_id: assignee?.id ?? null, reviewerAgentId: reviewer || undefined, autoReview: automaticallyReview,
         referenceImageIds: refs.map(r => r.id), requiresImages,
       });
-      setBrief(''); setAcceptance(null); setReferences([]); setRequiresImages(false); setReviewer('');
+      setBrief(''); setAcceptance(null); setReferences([]); setRequiresImages(false); setReviewer(''); setAutoReview(false);
       if (fileInput.current) fileInput.current.value = '';
       setSource(null);
       if (intent === 'draft') {
@@ -144,20 +146,22 @@ export function WorkingDesk() {
             : criterion && <div className="wd-criteria"><small>从原话提取的验收条件</small><p>{criterion}</p></div>}
           <button className="wd-link" type="button" onClick={() => setDetailed(x => !x)}>{detailed ? '收起详细条件' : '编辑验收条件'}</button>
           <label>参考图（可选）<input ref={fileInput} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple
-            disabled={Boolean(busy)} onChange={(e) => setReferences(Array.from(e.target.files ?? []))}/></label>
+            disabled={Boolean(busy)} onChange={(e) => {setReferences(Array.from(e.target.files ?? []));setAutoReview(false);}}/></label>
           <p className="wd-note">图片会随任务存档；支持图片输入的模型可直接读取。</p>
-          <label className="wd-image-mode"><input type="checkbox" checked={requiresImages} onChange={(e) => setRequiresImages(e.target.checked)} />
+          <label className="wd-image-mode"><input type="checkbox" checked={requiresImages} onChange={(e) => {setRequiresImages(e.target.checked);setAutoReview(false);}} />
             交付必须有图片</label>
           {requiresImages && <p className="wd-note">本地 CLI 可自动交图；也可在验收台手动提交。</p>}
           <label>负责人<select value={owner} onChange={(e) => setOwner(e.target.value)}><option value="">稍后指派</option>{eligible.map((a) => <option key={a.id} value={a.id}>{a.name}{a.adapter_type === 'local_cli' ? ' · 可自动交图' : ['anthropic','gemini','openai_compat'].includes(a.adapter_type) ? ' · 可传参考图（看模型）' : ''}</option>)}</select></label>
           <details className="wd-runs"><summary>加一位独立复核员（可选）</summary>
-            <label>复核负责人<select value={reviewer} onChange={e=>setReviewer(e.target.value)}>
+            <label>复核负责人<select value={reviewer} onChange={e=>{setReviewer(e.target.value);setAutoReview(false);}}>
               <option value="">不启用独立复核</option>
-              {eligible.filter(a=>a.id!==owner && (!requiresImages || ['anthropic','gemini','openai_compat'].includes(a.adapter_type))).map(a=><option key={a.id} value={a.id}>{a.name}</option>)}
-            </select></label><p className="wd-note">制作交付后，需确认把原资料和成品交给复核员；不会自动发出。</p>
+              {eligible.filter(a=>a.id!==owner && (!(requiresImages || referenceFiles.length) || ['anthropic','gemini','openai_compat'].includes(a.adapter_type))).map(a=><option key={a.id} value={a.id}>{a.name}</option>)}
+            </select></label><p className="wd-note">默认由你确认送交复核。需要传图片时始终手动确认。</p>
+            {reviewer && !requiresImages && !referenceFiles.length && eligible.some(a=>a.id===reviewer&&a.adapter_type==='local_cli') &&
+              <label className="wd-image-mode"><input type="checkbox" checked={autoReview} onChange={e=>setAutoReview(e.target.checked)}/>制作交付后自动交给此本地复核员</label>}
           </details>
           <div className="wd-dispatch-actions">
-            <button className="wd-draft" type="submit" value="draft" disabled={Boolean(busy) || !brief.trim() || !criterion}>
+            <button className="wd-draft" type="submit" value="draft" disabled={Boolean(busy) || !reviewerEligible || !brief.trim() || !criterion}>
               {busy === 'draft' ? '保存中…' : '只存草稿'}
             </button>
             <button className="wd-primary" type="submit" value="dispatch" disabled={Boolean(busy) || Boolean(dispatchBlock) || !brief.trim() || !criterion}>
