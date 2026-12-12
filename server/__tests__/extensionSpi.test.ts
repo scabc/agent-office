@@ -30,7 +30,7 @@ describe('Extension SPI v1 & feature completeness fixes', () => {
     cleanups.push(() => app.close());
 
     expect(app.repo.getSchemaVersion()).toBe(CURRENT_SCHEMA_VERSION);
-    expect(CURRENT_SCHEMA_VERSION).toBe(7);
+    expect(CURRENT_SCHEMA_VERSION).toBe(8);
 
     const base = `http://127.0.0.1:${app.port}`;
     const putRes = await fetch(`${base}/api/extensions/kv/cron.scheduler/nightly-digest`, {

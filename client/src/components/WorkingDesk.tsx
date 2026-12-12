@@ -2,11 +2,13 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { ArrowRightIcon as ArrowRight, RoomIcon as FolderOpen, TaskBoardIcon as Inbox, EditIcon as SquarePen } from './icons';
 import { suggestAcceptance } from '@shared/quickCommission';
+import { canReceiveCommissionImages, canReviewCommissionImages } from '@shared/commissionCapabilities';
 import { CommissionQuestion } from './CommissionQuestion';
 import { api } from '../api/client';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { uploadCommissionImages } from './CommissionImages';
 import { DeliveryReview } from './DeliveryReview';
+import { CompactOffice } from './CompactOffice';
 import './workingDesk.css';
 
 export function WorkingDesk() {
@@ -48,9 +50,10 @@ export function WorkingDesk() {
     (room?.type !== 'meeting' || room.member_agent_ids?.includes(a.id)));
   const assignee = eligible.find(a => a.id === owner);
   const reviewerEligible = !reviewer || eligible.some(a=>a.id===reviewer && a.id!==owner &&
-    (!(requiresImages || referenceFiles.length) || ['anthropic','gemini','openai_compat'].includes(a.adapter_type)));
+    (!(requiresImages || referenceFiles.length) || canReviewCommissionImages(a)));
   const dispatchBlock = !reviewerEligible ? '请重选复核员。' : !assignee ? '选好负责人即可派单，暂时不选也能存草稿。' :
-    requiresImages && assignee.adapter_type !== 'local_cli' ? '自动交图需要本地 CLI；可先存草稿。' : '';
+    requiresImages && assignee.adapter_type !== 'local_cli' ? '自动交图需要本地 CLI；可先存草稿。' :
+    referenceFiles.length > 0 && !canReceiveCommissionImages(assignee) ? '这位制作人收不到参考图，请换人或先存草稿。' : '';
   const drafts = tasks.filter(t => t.acceptance && t.status === 'todo' && !t.active_run_id && !t.last_error && !t.waiting_for);
   const activeRuns = tasks.filter(t => t.acceptance && t.active_run_id);
   const ongoing = tasks.filter((t) => t.active_run_id || t.status === 'in_progress').length;
@@ -98,7 +101,9 @@ export function WorkingDesk() {
     <div className="wd-inner">
       <header className="wd-head">
         <p className="wd-kicker"><span/> AGENT OFFICE / WORKING DESK</p>
-        <button className="wd-link" onClick={() => setViewMode('office')}>查看像素办公室 <ArrowRight size={16}/></button>
+        <CompactOffice agents={agents} tasks={tasks} onFull={() => setViewMode('office')}
+          onTask={(task) => task.status === 'review' && task.acceptance && task.receipt_message_id
+            ? setReviewId(task.id) : openTaskInBoard(task.id)} />
       </header>
       <div className="wd-intro">
         <div><h1>我的工作台</h1><p>把事情放到桌上，回来只处理需要你的部分。</p></div>
@@ -147,15 +152,15 @@ export function WorkingDesk() {
           <button className="wd-link" type="button" onClick={() => setDetailed(x => !x)}>{detailed ? '收起详细条件' : '编辑验收条件'}</button>
           <label>参考图（可选）<input ref={fileInput} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple
             disabled={Boolean(busy)} onChange={(e) => {setReferences(Array.from(e.target.files ?? []));setAutoReview(false);}}/></label>
-          <p className="wd-note">图片会随任务存档；支持图片输入的模型可直接读取。</p>
+          <p className="wd-note">{referenceFiles.length && assignee ? `${referenceFiles.length} 张参考图将交给 ${assignee.name}；所选工具可能把图片发送给模型服务。` : '图片会随本单存档；派给支持图片输入的成员时才会传图。'}</p>
           <label className="wd-image-mode"><input type="checkbox" checked={requiresImages} onChange={(e) => {setRequiresImages(e.target.checked);setAutoReview(false);}} />
             交付必须有图片</label>
           {requiresImages && <p className="wd-note">本地 CLI 可自动交图；也可在验收台手动提交。</p>}
-          <label>负责人<select value={owner} onChange={(e) => setOwner(e.target.value)}><option value="">稍后指派</option>{eligible.map((a) => <option key={a.id} value={a.id}>{a.name}{a.adapter_type === 'local_cli' ? ' · 可自动交图' : ['anthropic','gemini','openai_compat'].includes(a.adapter_type) ? ' · 可传参考图（看模型）' : ''}</option>)}</select></label>
+          <label>负责人<select value={owner} onChange={(e) => setOwner(e.target.value)}><option value="">稍后指派</option>{eligible.map((a) => <option key={a.id} value={a.id}>{a.name}{a.adapter_type === 'local_cli' ? ' · 可自动交图' : canReceiveCommissionImages(a) ? ' · 可传参考图（看模型）' : ''}</option>)}</select></label>
           <details className="wd-runs"><summary>加一位独立复核员（可选）</summary>
             <label>复核负责人<select value={reviewer} onChange={e=>{setReviewer(e.target.value);setAutoReview(false);}}>
               <option value="">不启用独立复核</option>
-              {eligible.filter(a=>a.id!==owner && (!(requiresImages || referenceFiles.length) || ['anthropic','gemini','openai_compat'].includes(a.adapter_type))).map(a=><option key={a.id} value={a.id}>{a.name}</option>)}
+              {eligible.filter(a=>a.id!==owner && (!(requiresImages || referenceFiles.length) || canReviewCommissionImages(a))).map(a=><option key={a.id} value={a.id}>{a.name}</option>)}
             </select></label><p className="wd-note">默认由你确认送交复核。需要传图片时始终手动确认。</p>
             {reviewer && !requiresImages && !referenceFiles.length && eligible.some(a=>a.id===reviewer&&a.adapter_type==='local_cli') &&
               <label className="wd-image-mode"><input type="checkbox" checked={autoReview} onChange={e=>setAutoReview(e.target.checked)}/>制作交付后自动交给此本地复核员</label>}

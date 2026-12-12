@@ -271,8 +271,10 @@ export const api = {
     request<{ deliveries: CommissionDelivery[]; references: AttachmentRef[] }>(`/api/tasks/${encodeURIComponent(id)}/deliveries`, { signal }),
   submitDeliveryImages: (id: string, body: { imageIds: string[]; evidence: string }) =>
     request<{ task: TaskItem }>(`/api/tasks/${encodeURIComponent(id)}/deliveries`, { method: 'POST', body: JSON.stringify(body) }),
-  runRelayReview: (id: string, receiptId: string) =>
-    request<{ task: TaskItem }>(`/api/tasks/${encodeURIComponent(id)}/relay-review`, { method: 'POST', body: JSON.stringify({receiptId}) }),
+  runRelayReview: (id: string, receiptId: string, reviewerAgentId: string) =>
+    request<{ task: TaskItem }>(`/api/tasks/${encodeURIComponent(id)}/relay-review`, { method: 'POST', body: JSON.stringify({receiptId,reviewerAgentId}) }),
+  replaceReviewer: (id: string, body: { receiptId: string; reviewerAgentId: string; authorize: true }) =>
+    request<{ task: TaskItem }>(`/api/tasks/${encodeURIComponent(id)}/reviewer`, { method: 'POST', body: JSON.stringify(body) }),
   reviewTask: (id: string, body: { receiptId: string; decision: 'accept' | 'revise'; note?: string; pins?: ImageReviewPin[] }) =>
     request<{ task: TaskItem }>(`/api/tasks/${id}/review`, { method: 'POST', body: JSON.stringify(body) }),
   answerCommission: (id: string, body: { receiptId: string; answer: string }) =>

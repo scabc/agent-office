@@ -1,0 +1,23 @@
+.co{position:relative;min-width:0;margin-left:auto}
+.co button{cursor:pointer}
+.co-trigger{display:flex;align-items:center;gap:8px;min-height:32px;padding:5px 9px;border:1px solid #d9dfd7;border-radius:7px;background:#f7faf6;color:#3d5146;font:inherit;font-size:11px;white-space:nowrap}
+.co-trigger>span{color:#53695c}
+.co-trigger:hover,.co-panel button:hover{background:#eaf2ec}
+.co button:focus-visible{outline:2px solid #32724e;outline-offset:2px}
+.co-panel{position:absolute;z-index:4;right:0;top:calc(100% + 7px);width:min(315px,calc(100vw - 88px));background:#f9fbf8;border:1px solid #d8e2d8;border-radius:11px;box-shadow:0 10px 28px #15372425;padding:10px;color:#1f392b}
+.co-panel header,.co-panel header button{display:flex;align-items:center;justify-content:space-between;gap:5px}
+.co-panel header{padding:0 0 8px;border-bottom:1px solid #e4ebe3;font:600 10px ui-monospace,monospace;letter-spacing:.07em}
+.co-panel header button{font:600 11px system-ui,sans-serif;letter-spacing:0;border-radius:4px;padding:4px}
+.co-panel ul{margin:5px 0 0;padding:0;max-height:220px;overflow:auto;list-style:none}
+.co-panel li button{display:flex;align-items:center;gap:8px;width:100%;text-align:left;padding:8px 5px;border-radius:5px}
+.co-text{flex:1;min-width:0}
+.co-text strong,.co-text small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+.co-text small,.co-panel p{color:#526459;font-size:11px}
+.co-panel p{margin:10px 3px 4px}
+.co-desk{width:13px;height:13px;position:relative;margin-right:3px;background:#dce8dc;border:2px solid #3c6954;box-shadow:3px 3px #a6bda9;flex-shrink:0}
+@media(max-width:540px){.co-trigger>span:nth-last-child(2){display:none}}
+.co-floor{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 6px;background-color:#edf1e9;background-image:linear-gradient(90deg,#dce6d855 1px,transparent 1px),linear-gradient(#dce6d855 1px,transparent 1px);background-size:8px 8px;border-radius:4px;margin-top:7px}
+.co-station{width:24px;height:22px;display:grid;place-items:center;background:linear-gradient(#d2dfd3 16px,#adbfaf 16px 19px,transparent 19px);border-top:2px solid #afc4b6}
+.co-station i{width:8px;height:7px;margin-top:-4px;background:#456b56;box-shadow:2px 2px #8fa995}
+.co-station[data-state=busy] i{background:#996018;box-shadow:2px 2px #c8aa70}
+.co-station[data-state=offline]{opacity:.5}

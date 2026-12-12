@@ -217,7 +217,18 @@ export interface MessageMetadata {
 export type TaskStatus = 'todo' | 'in_progress' | 'review' | 'done';
 export interface ImageReviewPin { imageId: string; x: number; y: number; note: string }
 
+export interface CommissionReviewAttempt {
+  run_id: string;
+  reviewer_agent_id: string;
+  status: 'running' | 'reported' | 'blocked';
+  report: string | null;
+  error: string | null;
+  created_at: string;
+  finished_at: string | null;
+}
+
 export interface CommissionDelivery {
+  review_attempts?: CommissionReviewAttempt[];
   pins?: ImageReviewPin[];
   images?: AttachmentRef[];
   origin?: "agent" | "manual";

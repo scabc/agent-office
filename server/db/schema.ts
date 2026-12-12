@@ -4,7 +4,7 @@ import { plainRow, plainRows } from './client.ts';
 import { defaultBaseUrlForAdapter, isSafeStoredKeyTargetUrl, type SecretsStore } from './secrets.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
 
-export const CURRENT_SCHEMA_VERSION = 7;
+export const CURRENT_SCHEMA_VERSION = 8;
 
 function ensureColumn(db: DatabaseSync, table: string, column: string, ddlType: string): void {
   const cols = plainRows<{ name: string }>(db.prepare(`PRAGMA table_info(${table})`).all());
@@ -141,6 +141,15 @@ export function initSchemaAndSeed(db: DatabaseSync, secrets?: SecretsStore): voi
     );
     CREATE INDEX IF NOT EXISTS idx_commission_deliveries_task ON commission_deliveries(task_id, created_at);
 
+    CREATE TABLE IF NOT EXISTS commission_review_attempts (
+      run_id TEXT PRIMARY KEY,
+      task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+      receipt_id TEXT NOT NULL REFERENCES commission_deliveries(receipt_id) ON DELETE CASCADE,
+      reviewer_agent_id TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('running','reported','blocked')),
+      report TEXT, error TEXT, created_at TEXT NOT NULL, finished_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_commission_review_version ON commission_review_attempts(task_id, receipt_id);
     CREATE TABLE IF NOT EXISTS memories (
       id TEXT PRIMARY KEY,
       scope TEXT NOT NULL DEFAULT 'company' CHECK (scope IN ('company', 'department', 'agent')),
@@ -226,6 +235,14 @@ export function initSchemaAndSeed(db: DatabaseSync, secrets?: SecretsStore): voi
   upsertVersion.run(5, 'cli_session_persistence', now);
   upsertVersion.run(6, 'extension_kv_and_capability_spi', now);
   upsertVersion.run(7, 'working_desk_deliveries_and_review', now);
+  db.exec(`INSERT OR IGNORE INTO commission_review_attempts
+    (run_id, task_id, receipt_id, reviewer_agent_id, status, report, created_at, finished_at)
+    SELECT 'legacy-' || t.relay_receipt_id, t.id, t.relay_receipt_id, t.reviewer_agent_id,
+      'reported', t.relay_report, t.updated_at, t.updated_at FROM tasks t
+    JOIN commission_deliveries d ON d.task_id=t.id AND d.receipt_id=t.relay_receipt_id
+    WHERE t.relay_state = 'reported' AND t.relay_report IS NOT NULL AND t.reviewer_agent_id IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM commission_review_attempts a WHERE a.task_id = t.id AND a.receipt_id = t.relay_receipt_id);`);
+  upsertVersion.run(8, 'version_bound_review_attempts', now);
 
   // Seed default rooms and departments if empty
   const countRow = plainRow<{ cnt: number }>(

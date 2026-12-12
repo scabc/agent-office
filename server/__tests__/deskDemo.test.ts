@@ -14,7 +14,7 @@ it('runs the no-key demo through two local CLIs and waits for human acceptance',
       body: JSON.stringify({ receiptId, ...fields }),
     });
     expect((await post('review', { decision: 'accept' })).status).toBe(409);
-    expect((await post('relay-review')).status).toBe(202);
+    expect((await post('relay-review', { reviewerAgentId: current().reviewer_agent_id })).status).toBe(202);
     await expect.poll(() => current().relay_state, { timeout: 5000 }).toBe('reported');
     expect(current().relay_report).toContain('标题语气');
     expect(current().status).toBe('review');

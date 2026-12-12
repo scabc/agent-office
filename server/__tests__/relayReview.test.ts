@@ -32,22 +32,36 @@ it('keeps the production delivery across offline and interrupted review, and ret
     const receiptId=current()!.receipt_message_id;
     expect((await post(id+'/review',{receiptId,decision:'accept'})).status).toBe(409);
     app.repo.setAgentStatus(b.id,'offline');
-    expect((await post(id+'/relay-review',{receiptId})).status).toBe(409);
+    expect((await post(id+'/relay-review',{receiptId,reviewerAgentId:b.id})).status).toBe(409);
     expect(current()?.receipt_message_id).toBe(receiptId);
     app.repo.setAgentStatus(b.id,'idle');
-    expect((await post(id+'/relay-review',{receiptId})).status).toBe(202);
-    expect((await post(id+'/relay-review',{receiptId})).status).toBe(409);
+    expect((await post(id+'/relay-review',{receiptId,reviewerAgentId:b.id})).status).toBe(202);
+    expect((await post(id+'/relay-review',{receiptId,reviewerAgentId:b.id})).status).toBe(409);
     expect(current()?.relay_state).toBe('running');
+    const interruptedRun = current()!.active_run_id!;
+    const replacement = add('Second reviewer',reviewer);
+    expect((await post(id+'/reviewer',{receiptId,reviewerAgentId:replacement.id,authorize:true})).status).toBe(409);
     await app.close();app=undefined;
     app=await createAppServer({dataDir:dir,port:0});
     expect(current()).toMatchObject({status:'review',relay_state:'blocked',receipt_message_id:receiptId});
     fs.writeFileSync(fast,'1');
-    expect((await post(id+'/relay-review',{receiptId:'stale'})).status).toBe(409);
-    expect((await post(id+'/relay-review',{receiptId})).status).toBe(202);
+    expect((await post(id+'/relay-review',{receiptId:'stale',reviewerAgentId:b.id})).status).toBe(409);
+    expect((await post(id+'/reviewer',{receiptId,reviewerAgentId:replacement.id})).status).toBe(400);
+    expect((await post(id+'/reviewer',{receiptId,reviewerAgentId:a.id,authorize:true})).status).toBe(409);
+    expect((await post(id+'/reviewer',{receiptId,reviewerAgentId:replacement.id,authorize:true})).status).toBe(200);
+    expect(current()).toMatchObject({receipt_message_id:receiptId, reviewer_agent_id:replacement.id, auto_review:0, relay_state:'ready'});
+    expect(app.repo.finishRelayReview(task.id,interruptedRun,receiptId!,{report:'stale'})).toBeUndefined();
+    expect((await post(id+'/relay-review',{receiptId,reviewerAgentId:b.id})).status).toBe(409);
+    expect((await post(id+'/relay-review',{receiptId,reviewerAgentId:replacement.id})).status).toBe(202);
     await expect.poll(()=>current()?.relay_state).toBe('reported');
     expect(current()?.relay_report).toContain('图形未改');
     expect(fs.readFileSync(count,'utf8')).toBe('1');
-    expect(app.repo.listCommissionDeliveries(task.id)).toHaveLength(1);
+    const versions = app.repo.listCommissionDeliveries(task.id);
+    expect(versions).toHaveLength(1);
+    expect(versions[0].review_attempts).toMatchObject([
+      {reviewer_agent_id:replacement.id,status:'reported'},
+      {reviewer_agent_id:b.id,status:'blocked'},
+    ]);
     expect((await post(id+'/review',{receiptId,decision:'accept'})).status).toBe(200);
     const automatic = await post('',{title:'自动接棒',acceptance:'保持图形',assignee_agent_id:a.id,reviewerAgentId:b.id,autoReview:true});
     expect(automatic.status).toBe(201);

@@ -25,6 +25,7 @@ import type {
   RoomStatus,
   SenderType,
   CommissionDelivery,
+  CommissionReviewAttempt,
   ImageReviewPin,
   AttachmentRef,
   TaskItem,
@@ -314,12 +315,16 @@ export class OfficeRepo {
     const res = this.db
       .prepare("UPDATE agents SET status = 'idle' WHERE status IN ('thinking', 'working')")
       .run();
-    this.db.prepare(`UPDATE tasks SET active_run_id = NULL, relay_state = 'blocked',
-      last_error = '复核中断；请检查现场，只重试复核' WHERE relay_state = 'running' AND active_run_id IS NOT NULL`).run();
-    this.db.prepare(`UPDATE tasks SET active_run_id = NULL,
-      status = CASE WHEN acceptance IS NOT NULL THEN 'todo' ELSE status END,
-      last_error = CASE WHEN acceptance IS NOT NULL THEN '上次运行中断，未自动重试' ELSE last_error END
-      WHERE active_run_id IS NOT NULL`).run();
+    this.transaction(() => {
+      this.db.prepare(`UPDATE commission_review_attempts SET status='blocked',
+        error='复核中断；请检查现场，只重试复核', finished_at=? WHERE status='running'`).run(new Date().toISOString());
+      this.db.prepare(`UPDATE tasks SET active_run_id = NULL, relay_state = 'blocked',
+        last_error = '复核中断；请检查现场，只重试复核' WHERE relay_state = 'running' AND active_run_id IS NOT NULL`).run();
+      this.db.prepare(`UPDATE tasks SET active_run_id = NULL,
+        status = CASE WHEN acceptance IS NOT NULL THEN 'todo' ELSE status END,
+        last_error = CASE WHEN acceptance IS NOT NULL THEN '上次运行中断，未自动重试' ELSE last_error END
+        WHERE active_run_id IS NOT NULL`).run();
+    });
     return Number(res.changes ?? 0);
   }
 
@@ -1242,10 +1247,18 @@ export class OfficeRepo {
   }
 
   listCommissionDeliveries(id: string): CommissionDelivery[] {
+    const attempts = plainRows<CommissionReviewAttempt & { receipt_id: string }>(this.db.prepare(`
+      SELECT run_id, receipt_id, reviewer_agent_id, status, report, error, created_at, finished_at
+      FROM commission_review_attempts WHERE task_id=? ORDER BY rowid DESC`).all(id));
+    const byVersion = new Map<string, CommissionReviewAttempt[]>();
+    for (const { receipt_id, ...attempt } of attempts) {
+      const list = byVersion.get(receipt_id) ?? [];
+      if (list.length < 20) { list.push(attempt); byVersion.set(receipt_id, list); }
+    }
     return plainRows<CommissionDelivery & { images_json: string | null; pins_json: string | null }>(this.db.prepare(
       `SELECT receipt_id, evidence, requested_changes, decision, review_note, created_at, images_json, origin, pins_json
        FROM commission_deliveries WHERE task_id = ? ORDER BY rowid DESC LIMIT 50`,
-    ).all(id)).map(({ images_json, pins_json, ...row }) => ({ ...row, images: images_json ? JSON.parse(images_json) : [], pins: pins_json ? JSON.parse(pins_json) : [] }));
+    ).all(id)).map(({ images_json, pins_json, ...row }) => ({ ...row, review_attempts: byVersion.get(row.receipt_id) ?? [], images: images_json ? JSON.parse(images_json) : [], pins: pins_json ? JSON.parse(pins_json) : [] }));
   }
 
   markRelayStartBlocked(id: string, receiptId: string, reason: string): TaskItem | undefined {
@@ -1256,19 +1269,44 @@ export class OfficeRepo {
     return Number(r.changes) ? this.getTask(id) : undefined;
   }
 
-  claimRelayReview(id: string, receiptId: string, runId: string): TaskItem | undefined {
-    const r = this.db.prepare(`UPDATE tasks SET relay_state = 'running', active_run_id = ?, last_error = NULL, updated_at = ?
-      WHERE id = ? AND status = 'review' AND active_run_id IS NULL AND reviewer_agent_id IS NOT NULL
-      AND relay_state IN ('ready','blocked') AND receipt_message_id = ? AND relay_receipt_id = ?`)
-      .run(runId, new Date().toISOString(), id, receiptId, receiptId);
+  replaceCommissionReviewer(id: string, receiptId: string, reviewerId: string): TaskItem | undefined {
+    const r = this.db.prepare(`UPDATE tasks SET reviewer_agent_id=?, auto_review=0, relay_state='ready',
+      relay_report=NULL, last_error=NULL, updated_at=? WHERE id=? AND status='review' AND active_run_id IS NULL
+      AND reviewer_agent_id IS NOT NULL AND reviewer_agent_id<>? AND assignee_agent_id<>?
+      AND receipt_message_id=? AND relay_receipt_id=?`)
+      .run(reviewerId, new Date().toISOString(), id, reviewerId, reviewerId, receiptId, receiptId);
     return Number(r.changes) ? this.getTask(id) : undefined;
   }
 
+  claimRelayReview(id: string, receiptId: string, runId: string): TaskItem | undefined {
+    return this.transaction(() => {
+      const now = new Date().toISOString();
+      const r = this.db.prepare(`UPDATE tasks SET relay_state = 'running', active_run_id = ?, last_error = NULL, updated_at = ?
+        WHERE id = ? AND status = 'review' AND active_run_id IS NULL AND reviewer_agent_id IS NOT NULL
+        AND relay_state IN ('ready','blocked') AND receipt_message_id = ? AND relay_receipt_id = ?`)
+        .run(runId, now, id, receiptId, receiptId);
+      if (!Number(r.changes)) return undefined;
+      const row = this.getTask(id)!;
+      this.db.prepare(`INSERT INTO commission_review_attempts
+        (run_id, task_id, receipt_id, reviewer_agent_id, status, created_at) VALUES (?,?,?,?,'running',?)`)
+        .run(runId,id,receiptId,row.reviewer_agent_id!,now);
+      return row;
+    });
+  }
+
   finishRelayReview(id: string, runId: string, receiptId: string, result: { report?: string; error?: string }): TaskItem | undefined {
-    const r = this.db.prepare(`UPDATE tasks SET active_run_id = NULL, relay_state = ?, relay_report = ?, last_error = ?, updated_at = ?
-      WHERE id = ? AND relay_state = 'running' AND active_run_id = ? AND receipt_message_id = ? AND relay_receipt_id = ?`)
-      .run(result.report ? 'reported' : 'blocked', result.report ?? null, result.error ?? null, new Date().toISOString(), id, runId, receiptId, receiptId);
-    return Number(r.changes) ? this.getTask(id) : undefined;
+    return this.transaction(() => {
+      const now = new Date().toISOString();
+      const state = result.report ? 'reported' : 'blocked';
+      const r = this.db.prepare(`UPDATE tasks SET active_run_id = NULL, relay_state = ?, relay_report = ?, last_error = ?, updated_at = ?
+        WHERE id = ? AND relay_state = 'running' AND active_run_id = ? AND receipt_message_id = ? AND relay_receipt_id = ?`)
+        .run(state, result.report ?? null, result.error ?? null, now, id, runId, receiptId, receiptId);
+      if (!Number(r.changes)) return undefined;
+      this.db.prepare(`UPDATE commission_review_attempts SET status=?, report=?, error=?, finished_at=?
+        WHERE run_id=? AND task_id=? AND receipt_id=? AND status='running'`)
+        .run(state,result.report ?? null,result.error ?? null,now,runId,id,receiptId);
+      return this.getTask(id);
+    });
   }
 
   reviewCommission(id: string, receiptId: string, decision: 'accept' | 'revise', note?: string, pins: ImageReviewPin[] = []): TaskItem | undefined {

@@ -19,6 +19,7 @@ export interface CliInvocationContext {
   extraArgs?: string[];
   sessionId?: string;
   persistSession?: boolean;
+  imageFiles?: string[];
 }
 
 export interface CliInvocationPlan {
@@ -114,7 +115,7 @@ export const CLI_DRIVERS: CliDriverSpec[] = [
     loginCommand: 'codex login',
     authEnvKeys: ['OPENAI_API_KEY'],
     description: 'OpenAI Codex 本地 CLI，支持只读/工作区写入沙盒、仓库目录指定与 JSON 流',
-    buildInvocation: ({ prompt, model, permissionMode, workingDir, streamJson, extraArgs, sessionId }) => {
+    buildInvocation: ({ prompt, model, permissionMode, workingDir, streamJson, extraArgs, sessionId, imageFiles }) => {
       const sandbox = permissionMode === 'workspace_write' ? 'workspace-write' : 'read-only';
       let codexOutFile: string | null = null;
       const tempFiles: string[] = [];
@@ -130,6 +131,7 @@ export const CLI_DRIVERS: CliDriverSpec[] = [
         if (model) args.push('-m', model);
         args.push('-c', `sandbox_mode="${sandbox}"`);
         if (extraArgs?.length) args.push(...extraArgs);
+        for (const file of imageFiles ?? []) args.push('--image', file);
         args.push(sessionId, '-');
         return {
           args,
@@ -150,7 +152,8 @@ export const CLI_DRIVERS: CliDriverSpec[] = [
       if (workingDir) args.push('-C', workingDir);
       if (model) args.push('-m', model);
       if (extraArgs?.length) args.push(...extraArgs);
-      args.push('-');
+      for (const file of imageFiles ?? []) args.push('--image', file);
+      args.push('--', '-');
       return {
         args,
         stdinPayload: prompt,
@@ -495,6 +498,7 @@ export function buildCliInvocation(opts: {
   extraArgs?: string[];
   sessionId?: string;
   persistSession?: boolean;
+  imageFiles?: string[];
 }): CliInvocationPlan {
   const permissionMode: CliPermissionMode = opts.permissionMode || 'chat_only';
   const driver = getCliDriverSpec(opts.preset);
@@ -508,6 +512,7 @@ export function buildCliInvocation(opts: {
       extraArgs: opts.extraArgs,
       sessionId: opts.sessionId,
       persistSession: opts.persistSession,
+      imageFiles: opts.imageFiles,
     });
   }
 

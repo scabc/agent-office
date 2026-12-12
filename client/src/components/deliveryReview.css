@@ -31,3 +31,6 @@
 .dr-pin-dot{position:absolute;pointer-events:none;transform:translate(-50%,-50%);width:23px;height:23px;display:grid;place-items:center;line-height:1;border-radius:50%;color:white;background:#225344;border:2px solid white;font:700 11px sans-serif;box-shadow:0 2px 4px #141c1590}
 .dr-pin-notes{margin-top:10px;list-style:none;padding:7px 9px;background:#edf4eb;overflow-wrap:anywhere;font-size:12px}
 .dr-pin-edit{display:flex;align-items:end;gap:8px}.dr-pin-edit label{flex:1;min-width:0}.dr-pin-edit input{padding:6px;border:1px solid #bed0bd;border-radius:4px;background:white}
+.dr-view-toggle{margin:0 0 10px 8px}.dr-thumbnail-view .dr-pin-images{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:16px;max-width:580px;margin:14px auto}.dr-thumbnail-view .dr-pin-surface img{max-height:176px;max-width:100%}.dr-replace{border-top:1px solid #cbd7c9;padding-top:12px;display:grid;gap:8px}.dr-replace select{display:block;margin-top:5px;border:1px solid #bdc9bc;border-radius:5px;background:white;padding:7px 8px;width:min(100%,340px)}.dr-replace p{color:#475b4c}
+.dr-review-log{display:grid;gap:8px;padding:8px 0;list-style:none}.dr-review-log li{background:#fff;border:1px solid #dce4d7;border-radius:6px;padding:10px}.dr-review-log time{margin-left:8px;font-size:11px;color:#536557}
+.dr-send-note{color:#495d51;font-size:12px}

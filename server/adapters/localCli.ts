@@ -185,6 +185,7 @@ export class LocalCliAdapter implements AgentAdapter {
     streamJson?: boolean;
     sessionId?: string;
     persistSession?: boolean;
+    imageFiles?: string[];
     signal?: AbortSignal;
     onChunk?: (text: string) => void;
     onTrace?: (step: AgentTraceStep) => void;
@@ -204,6 +205,7 @@ export class LocalCliAdapter implements AgentAdapter {
       extraArgs: opts.cliExtraArgs,
       sessionId: opts.sessionId,
       persistSession: opts.persistSession,
+      imageFiles: opts.imageFiles,
     });
 
     const policy = resolveCliTimeoutPolicy(opts);
@@ -334,6 +336,24 @@ export class LocalCliAdapter implements AgentAdapter {
   }
 
   async runTurn(ctx: TurnContext): Promise<TurnResult> {
+    const imageRefs = ctx.agent.config.cliPreset === 'codex' ? (ctx.attachments ?? []).filter(a => a.isImage) : [];
+    if (!imageRefs.length) return this.runTurnWithImages(ctx, []);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-office-cli-input-'));
+    try {
+      const imageFiles = imageRefs.map((image, i) => {
+        const extension = ({ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' } as Record<string, string>)[image.mimeType];
+        if (!extension || !image.base64Data) throw new Error('图片附件缺失或格式不受支持，未启动 Codex');
+        const file = path.join(dir, `image-${i + 1}.${extension}`);
+        fs.writeFileSync(file, Buffer.from(image.base64Data, 'base64'), { mode: 0o600, flag: 'wx' });
+        return file;
+      });
+      return await this.runTurnWithImages(ctx, imageFiles);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  private async runTurnWithImages(ctx: TurnContext, imageFiles: string[]): Promise<TurnResult> {
     const turnStart = Date.now();
     const preset = ctx.agent.config.cliPreset || 'custom';
     const driver = getCliDriverSpec(preset);
@@ -368,6 +388,7 @@ export class LocalCliAdapter implements AgentAdapter {
       workingDir: ctx.agent.config.workingDir,
       streamJson: true,
       persistSession: allowSession,
+      imageFiles,
       signal: ctx.signal,
       onChunk: ctx.onDelta,
       onTrace: ctx.onTrace,
