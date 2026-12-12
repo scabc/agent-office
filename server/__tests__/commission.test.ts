@@ -58,6 +58,12 @@ process.stdin.on('end', () => { if (s.includes('补上时间')) process.stdout.w
       expect((await req(target + '/review', { receiptId: first.receipt_message_id, decision: 'accept' })).status).toBe(409);
       expect((await req(target + '/review', { receiptId: latest.receipt_message_id, decision: 'accept' })).status).toBe(200);
       expect(app.repo.getTask(task.id)?.status).toBe('done');
+      const { deliveries } = await (await req(target + '/deliveries', undefined, 'GET')).json() as
+        { deliveries: import('../../shared/types.ts').CommissionDelivery[] };
+      expect(deliveries).toMatchObject([
+        { receipt_id: latest.receipt_message_id, decision: 'accept', requested_changes: '保留证据，补时区' },
+        { receipt_id: first.receipt_message_id, decision: 'revise', review_note: '保留证据，补时区' },
+      ]);
     } finally { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); }
   });
 });

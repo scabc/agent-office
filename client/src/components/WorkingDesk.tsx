@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { ArrowRightIcon as ArrowRight, RoomIcon as FolderOpen, TaskBoardIcon as Inbox, EditIcon as SquarePen } from './icons';
 import { api } from '../api/client';
 import { useOfficeStore } from '../store/useOfficeStore';
+import { DeliveryReview } from './DeliveryReview';
 import './workingDesk.css';
 
 export function WorkingDesk() {
@@ -18,6 +19,8 @@ export function WorkingDesk() {
   const [acceptance, setAcceptance] = useState('');
   const [owner, setOwner] = useState('');
   const [busy, setBusy] = useState(false);
+  const [reviewId, setReviewId] = useState<string | null>(null);
+  const reviewTask = tasks.find((t) => t.id === reviewId);
   useEffect(() => {
     if (source) { setBrief(source.text.slice(0, 12000)); setAcceptance(''); setOwner(source.agentId ?? ''); }
   }, [source]);
@@ -45,6 +48,7 @@ export function WorkingDesk() {
   }
 
   return <section className="wd" aria-label="我的工作台">
+    {reviewTask && <DeliveryReview task={reviewTask} close={() => setReviewId(null)}/>}
     <div className="wd-inner">
       <header className="wd-head">
         <p className="wd-kicker"><span/> AGENT OFFICE / WORKING DESK</p>
@@ -60,7 +64,7 @@ export function WorkingDesk() {
           {pending.length + queue.length === 0 && <div className="wd-empty"><FolderOpen size={32}/><strong>桌上很清静</strong><p>有结果或问题要你决定时，会出现在这里。</p></div>}
           {pending.map((a) => <button className="wd-entry" key={a.id} onClick={() => openApprovalInGovernance(a.id)}>
             <span><small>等待审批</small><strong>{a.title}</strong></span><ArrowRight size={17}/></button>)}
-          {queue.map((t) => <button className="wd-entry" key={t.id} onClick={() => openTaskInBoard(t.id)}>
+          {queue.map((t) => <button className="wd-entry" key={t.id} onClick={() => t.status === 'review' && t.acceptance && t.receipt_message_id ? setReviewId(t.id) : openTaskInBoard(t.id)}>
             <span><small>{t.status === 'review' ? t.receipt_message_id ? '可验收' : '旧任务 · 待审查' : t.waiting_for ? '等补充' : '运行有问题'}</small><strong>{t.title}</strong>
             {t.status !== 'review' && <p>{t.waiting_for || t.last_error}</p>}</span><ArrowRight size={17}/></button>)}
           <footer className="wd-sheet-footer">{ready} 项待审查 · 运行中的任务不占这里</footer>

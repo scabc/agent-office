@@ -130,6 +130,17 @@ export function initSchemaAndSeed(db: DatabaseSync, secrets?: SecretsStore): voi
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS commission_deliveries (
+      receipt_id TEXT PRIMARY KEY,
+      task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+      evidence TEXT NOT NULL,
+      requested_changes TEXT,
+      decision TEXT CHECK (decision IN ('accept', 'revise')),
+      review_note TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_commission_deliveries_task ON commission_deliveries(task_id, created_at);
+
     CREATE TABLE IF NOT EXISTS memories (
       id TEXT PRIMARY KEY,
       scope TEXT NOT NULL DEFAULT 'company' CHECK (scope IN ('company', 'department', 'agent')),
@@ -181,6 +192,12 @@ export function initSchemaAndSeed(db: DatabaseSync, secrets?: SecretsStore): voi
   for (const key of ['acceptance', 'receipt_message_id', 'waiting_for', 'revision_feedback', 'handoff_note']) {
     ensureColumn(db, 'tasks', key, 'TEXT');
   }
+  db.exec(`INSERT OR IGNORE INTO commission_deliveries (receipt_id, task_id, evidence, requested_changes, decision, review_note, created_at)
+    SELECT receipt_message_id, id, deliverable_summary, NULL,
+      CASE WHEN status = 'done' THEN 'accept' WHEN revision_feedback IS NOT NULL THEN 'revise' ELSE NULL END,
+      revision_feedback, updated_at FROM tasks
+    WHERE acceptance IS NOT NULL AND receipt_message_id IS NOT NULL AND deliverable_summary IS NOT NULL
+      AND waiting_for IS NULL AND (status IN ('review', 'done') OR revision_feedback IS NOT NULL);`);
   ensureColumn(db, 'memories', 'source_room_id', 'TEXT');
   ensureColumn(db, 'memories', 'superseded_by', 'TEXT');
   db.exec('CREATE INDEX IF NOT EXISTS idx_tasks_active_run ON tasks(active_run_id);');

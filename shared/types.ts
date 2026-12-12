@@ -215,6 +215,15 @@ export interface MessageMetadata {
 }
 
 export type TaskStatus = 'todo' | 'in_progress' | 'review' | 'done';
+export interface CommissionDelivery {
+  receipt_id: string;
+  evidence: string;
+  requested_changes: string | null;
+  decision: 'accept' | 'revise' | null;
+  review_note: string | null;
+  created_at: string;
+}
+
 export type TaskPriority = 'low' | 'medium' | 'high';
 
 export interface TaskItem {

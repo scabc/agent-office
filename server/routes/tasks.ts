@@ -111,10 +111,19 @@ export function createTasksRouter(
     res.json({ task });
   });
 
+  router.get('/tasks/:id/deliveries', (req, res) => {
+    if (!repo.getTask(req.params.id)?.acceptance) {
+      res.status(404).json({ error: '委托单不存在' });
+      return;
+    }
+    res.json({ deliveries: repo.listCommissionDeliveries(req.params.id) });
+  });
+
   router.post('/tasks/:id/review', (req, res) => {
     const { decision, receiptId, note } = req.body ?? {};
     if (typeof receiptId !== 'string' || !['accept', 'revise'].includes(decision) ||
-        decision === 'revise' && (typeof note !== 'string' || !note.trim() || note.length > 2000)) {
+        note !== undefined && (typeof note !== 'string' || note.length > 2000) ||
+        decision === 'revise' && !note?.trim()) {
       res.status(400).json({ error: '需要当前交付版本；退回时请说明改什么' });
       return;
     }

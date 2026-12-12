@@ -28,6 +28,7 @@ import type {
   Room,
   RoomStatus,
   SystemInfo,
+  CommissionDelivery,
   TaskItem,
   TaskPriority,
   TaskStatus,
@@ -261,6 +262,8 @@ export const api = {
   deleteTask: (id: string) => request<{ ok: boolean }>(`/api/tasks/${id}`, { method: 'DELETE' }),
   handoffTask: (id: string, body: { fromAgent: string; toAgent: string; note: string }) =>
     request<{ task: TaskItem }>(`/api/tasks/${id}/handoff`, { method: 'POST', body: JSON.stringify(body) }),
+  listDeliveries: (id: string, signal?: AbortSignal) =>
+    request<{ deliveries: CommissionDelivery[] }>(`/api/tasks/${encodeURIComponent(id)}/deliveries`, { signal }),
   reviewTask: (id: string, body: { receiptId: string; decision: 'accept' | 'revise'; note?: string }) =>
     request<{ task: TaskItem }>(`/api/tasks/${id}/review`, { method: 'POST', body: JSON.stringify(body) }),
   dispatchTask: (id: string) =>

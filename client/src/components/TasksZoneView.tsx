@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { TaskItem, TaskPriority, TaskStatus } from '@shared/types';
 import { api } from '../api/client';
+import { DeliveryReview } from './DeliveryReview';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { AvatarBadge } from './AvatarBadge';
 import {
@@ -90,7 +91,7 @@ export const TasksZoneView: React.FC = () => {
   const [filterDept, setFilterDept] = useState<string>('all');
   const [filterPriority, setFilterPriority] = useState<string>('all');
   const [handoffs, setHandoffs] = useState<Record<string, { target: string; note: string }>>({});
-  const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
+  const [reviewId, setReviewId] = useState<string | null>(null);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
 
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
@@ -164,16 +165,6 @@ export const TasksZoneView: React.FC = () => {
     }
   };
 
-  const handleReview = async (task: TaskItem, decision: 'accept' | 'revise') => {
-    if (!task.receipt_message_id) return;
-    setBusyTaskId(task.id);
-    try {
-      await api.reviewTask(task.id, { receiptId: task.receipt_message_id, decision, note: reviewNotes[task.id] });
-      setReviewNotes((prev) => ({ ...prev, [task.id]: '' }));
-    } catch (err) { setError((err as Error).message); }
-    finally { setBusyTaskId(null); }
-  };
-
   const handleHandoff = async (task: TaskItem) => {
     const form = handoffs[task.id];
     if (!task.assignee_agent_id || !form?.target || !form.note.trim()) return;
@@ -198,6 +189,8 @@ export const TasksZoneView: React.FC = () => {
 
   return (
     <div className="flex-1 flex min-w-0 h-full overflow-hidden">
+      {reviewId && tasks.find((t) => t.id === reviewId) &&
+        <DeliveryReview task={tasks.find((t) => t.id === reviewId)!} close={() => setReviewId(null)}/>}
       {/* Zone 2 Context Column: Create + Plan Filters */}
       {!sidebarCollapsed && (
         <aside className="ao-context-col w-[248px] shrink-0 flex flex-col h-full select-none">
@@ -686,17 +679,8 @@ export const TasksZoneView: React.FC = () => {
 
               {selectedTask.receipt_message_id && <button type="button" className="ao-btn ao-btn-ghost w-full"
                 onClick={() => void jumpToRoomMessage(selectedTask.room_id, selectedTask.receipt_message_id)}>查看 agent 原始回执</button>}
-              {selectedTask.acceptance && selectedTask.status === 'review' && selectedTask.receipt_message_id && (
-                <div className="space-y-2 rounded-lg border border-gray-200 p-3">
-                  <label className="block text-xs" htmlFor="commission-note">不通过时，指定只改什么</label>
-                  <textarea id="commission-note" className="ao-input w-full" rows={3} maxLength={2000}
-                    value={reviewNotes[selectedTask.id] || ''}
-                    onChange={(e) => setReviewNotes((prev) => ({ ...prev, [selectedTask.id]: e.target.value }))}/>
-                  <div className="flex gap-2">
-                    <button type="button" className="ao-btn ao-btn-primary" disabled={busyTaskId === selectedTask.id} onClick={() => void handleReview(selectedTask, 'accept')}>验收通过</button>
-                    <button type="button" className="ao-btn ao-btn-ghost" disabled={busyTaskId === selectedTask.id || !reviewNotes[selectedTask.id]?.trim()} onClick={() => void handleReview(selectedTask, 'revise')}>退回修改</button>
-                  </div>
-                </div>)}
+              {selectedTask.acceptance && selectedTask.deliverable_summary &&
+                <button type="button" className="ao-btn ao-btn-primary w-full" onClick={() => setReviewId(selectedTask.id)}>打开验收台</button>}
               {/* Room / Discussion Link */}
               <div className="ao-kpi-tile p-3 space-y-2">
                 <div className="text-[11px] font-medium text-gray-500">关联协作房间</div>

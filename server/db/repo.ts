@@ -24,6 +24,7 @@ import type {
   Room,
   RoomStatus,
   SenderType,
+  CommissionDelivery,
   TaskItem,
   TaskPriority,
   TaskStatus,
@@ -1188,24 +1189,48 @@ export class OfficeRepo {
     return Number(result.changes) ? this.getTask(id) : undefined;
   }
 
+  listCommissionDeliveries(id: string): CommissionDelivery[] {
+    return plainRows<CommissionDelivery>(this.db.prepare(
+      `SELECT receipt_id, evidence, requested_changes, decision, review_note, created_at
+       FROM commission_deliveries WHERE task_id = ? ORDER BY rowid DESC LIMIT 50`,
+    ).all(id));
+  }
+
   reviewCommission(id: string, receiptId: string, decision: 'accept' | 'revise', note?: string): TaskItem | undefined {
-    const result = this.db.prepare(
-      `UPDATE tasks SET status = ?, revision_feedback = ?, updated_at = ?
-       WHERE id = ? AND acceptance IS NOT NULL AND status = 'review'
-        AND active_run_id IS NULL AND receipt_message_id = ?`,
-    ).run(decision === 'accept' ? 'done' : 'todo', decision === 'revise' ? note?.trim() || null : null,
-      new Date().toISOString(), id, receiptId);
-    return Number(result.changes) ? this.getTask(id) : undefined;
+    return this.transaction(() => {
+      const cleanNote = note?.trim() || null;
+      const result = this.db.prepare(
+        `UPDATE tasks SET status = ?, revision_feedback = ?, updated_at = ?
+         WHERE id = ? AND acceptance IS NOT NULL AND status = 'review'
+          AND active_run_id IS NULL AND receipt_message_id = ?`,
+      ).run(decision === 'accept' ? 'done' : 'todo', decision === 'revise' ? cleanNote : null,
+        new Date().toISOString(), id, receiptId);
+      if (!Number(result.changes)) return undefined;
+      this.db.prepare(`UPDATE commission_deliveries SET decision = ?, review_note = ?
+       WHERE task_id = ? AND receipt_id = ?`).run(decision, cleanNote, id, receiptId);
+      return this.getTask(id);
+    });
   }
 
   finishCommissionRun(id: string, runId: string, outcome: { receiptId: string | null; summary?: string; wait?: string }): TaskItem | undefined {
-    const result = this.db.prepare(
-      `UPDATE tasks SET active_run_id = NULL, status = ?, deliverable_summary = ?,
-       receipt_message_id = ?, waiting_for = ?, updated_at = ?
-       WHERE id = ? AND active_run_id = ?`,
-    ).run(outcome.summary ? 'review' : 'todo', outcome.summary ?? null, outcome.receiptId,
-      outcome.wait ?? null, new Date().toISOString(), id, runId);
-    return Number(result.changes) ? this.getTask(id) : undefined;
+    return this.transaction(() => {
+      const prior = this.getTask(id);
+      const delivered = Boolean(outcome.summary && outcome.receiptId);
+      const now = new Date().toISOString();
+      const result = this.db.prepare(
+        `UPDATE tasks SET active_run_id = NULL, status = ?, deliverable_summary = ?,
+         receipt_message_id = ?, waiting_for = ?, updated_at = ?
+         WHERE id = ? AND active_run_id = ?`,
+      ).run(delivered ? 'review' : 'todo', delivered ? outcome.summary! : prior?.deliverable_summary ?? null,
+        outcome.receiptId, outcome.wait ?? null, now, id, runId);
+      if (!Number(result.changes)) return undefined;
+      if (delivered) {
+        this.db.prepare(`INSERT INTO commission_deliveries
+          (receipt_id, task_id, evidence, requested_changes, created_at) VALUES (?, ?, ?, ?, ?)`)
+          .run(outcome.receiptId, id, outcome.summary!, prior?.revision_feedback ?? null, now);
+      }
+      return this.getTask(id);
+    });
   }
 
   finishTaskRun(
