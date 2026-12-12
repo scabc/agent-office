@@ -226,6 +226,7 @@ export class Orchestrator {
     attachments?: AttachmentRef[];
     targetAgentId?: string;
     imageDrop?: string;
+    reviewOnly?: boolean;
   }): { userMessage: Message; processingPromise: Promise<void>; outcomePromise: Promise<FlowOutcome> } {
     const allAgents = this.repo.listAgentsInternal();
     const allDepartments = this.repo.listDepartments();
@@ -272,7 +273,7 @@ export class Orchestrator {
       const target = this.getEligibleRoomAgents(input.roomId, allAgents, true).eligible
         .find((a) => a.id === input.targetAgentId);
       const outcomePromise = target
-        ? this.trackFlowPromise(this.runCollaborationFlow(input.roomId, userMessage, [target], input.attachments, { directOnly: true, imageDrop: input.imageDrop }))
+        ? this.trackFlowPromise(this.runCollaborationFlow(input.roomId, userMessage, [target], input.attachments, { directOnly: true, imageDrop: input.imageDrop, reviewOnly: input.reviewOnly }))
         : Promise.resolve({ turns: [], aborted: false });
       return { userMessage, processingPromise: outcomePromise.then(() => undefined), outcomePromise };
     }
@@ -1007,6 +1008,35 @@ export class Orchestrator {
     };
   }
 
+  dispatchRelayReview(task: TaskItem, runId: string, prompt: string, attachments: AttachmentRef[]): void {
+    const receiptId = task.relay_receipt_id!;
+    const settle = (result: {report?: string; error?: string}) => {
+      const row = this.repo.finishRelayReview(task.id, runId, receiptId, result);
+      if (row) this.hub.broadcast({type:'task:updated',payload:row});
+    };
+    try {
+      const {userMessage, outcomePromise} = this.handleUserMessage({
+        roomId: task.room_id, content: prompt, attachments,
+        targetAgentId: task.reviewer_agent_id!, reviewOnly: true,
+      });
+      void outcomePromise.then((o) => {
+        const reply = !o.aborted && o.turns.find(t => t.agentId === task.reviewer_agent_id &&
+          t.replyToId === userMessage.id && t.status === 'ok' && !t.waitingApproval);
+        const line = reply ? reply.content.trim().split('\n').at(-1) : '';
+        if (line?.startsWith('OFFICE_REVIEW:')) {
+          try {
+            const v = JSON.parse(line.slice('OFFICE_REVIEW:'.length));
+            if (['pass','changes'].includes(v?.verdict) && typeof v?.findings === 'string' && v.findings.trim())
+              return settle({report: (v.verdict === 'pass' ? '建议通过：' : '建议修改：') + v.findings.trim().slice(0, 8000)});
+          } catch { /* Free text is not a review receipt. */ }
+        }
+        settle({error:'复核未返回有效回执；制作交付已保留，可只重试复核'});
+      }).catch(() => {
+        try { settle({error:'复核运行中断；制作交付已保留'}); } catch { /* Database may already be closed. */ }
+      });
+    } catch { settle({error:'复核未能启动，制作交付已保留'}); }
+  }
+
   dispatchTaskRun(
     task: TaskItem,
     runId: string,
@@ -1194,7 +1224,7 @@ export class Orchestrator {
     triggerMessage: Message,
     initialTargets: AgentInternal[],
     attachments?: AttachmentRef[],
-    opts?: { flowAbort?: AbortController; flowGeneration?: number; directOnly?: boolean; imageDrop?: string },
+    opts?: { flowAbort?: AbortController; flowGeneration?: number; directOnly?: boolean; imageDrop?: string; reviewOnly?: boolean },
   ): Promise<FlowOutcome> {
     interface QueueItem {
       agent: AgentInternal;
@@ -1619,7 +1649,8 @@ export class Orchestrator {
 
                 // Check Permission Gate for any proposed controlled actions
                 let intercepted = false;
-                for (const proposed of turnResult.proposedActions) {
+                if (opts?.reviewOnly && turnResult.proposedActions.length) turnOutcome.waitingApproval = true;
+                for (const proposed of opts?.reviewOnly ? [] : turnResult.proposedActions) {
                   const gateCheck = this.policyGate.requiresApproval(proposed, freshAgent);
                   if (gateCheck.required) {
                     intercepted = true;
@@ -1639,7 +1670,7 @@ export class Orchestrator {
                   }
                 }
 
-                turnOutcome.waitingApproval = intercepted;
+                turnOutcome.waitingApproval ||= intercepted;
                 if (!intercepted) {
                   this.restoreStatus(freshAgent.id);
                 }

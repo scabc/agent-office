@@ -41,7 +41,17 @@ function ReviewDialog({ task, close }: { task: TaskItem; close: () => void }) {
   const index = rows?.findIndex((v) => v.receipt_id === current?.receipt_id) ?? -1;
   const previous = index >= 0 ? rows?.[index + 1] : undefined;
   const canSubmit = task.status === 'todo' && !task.active_run_id;
-  const actionable = Boolean(current && current.receipt_id === task.receipt_message_id && task.status === 'review');
+  const isCurrent = current?.receipt_id === task.receipt_message_id && task.status === 'review';
+  const waitingReview = Boolean(task.reviewer_agent_id && task.relay_state !== 'reported');
+  const actionable = Boolean(current && isCurrent && !waitingReview);
+  const reviewer = useOfficeStore(s=>s.agents.find(a=>a.id===task.reviewer_agent_id));
+  async function relay() {
+    if (!current || !isCurrent || !waitingReview || task.active_run_id || busy) return;
+    setBusy(true);setBad('');
+    try{await api.runRelayReview(task.id,current.receipt_id);}
+    catch(err){setBad((err as Error).message);}
+    finally{setBusy(false);}
+  }
   async function decide(decision: 'accept' | 'revise') {
     if (!actionable || !current || busy || (decision === 'revise' && !note.trim())) return;
     setBusy(true);setBad('');
@@ -91,6 +101,15 @@ function ReviewDialog({ task, close }: { task: TaskItem; close: () => void }) {
             {compare && previous && <Deliverable row={previous} label="上一版" />}
             <Deliverable row={current} label={compare ? '所选版本' : current.origin === 'manual' ? '手动提交' : 'Agent 提交'} />
           </div>
+          {isCurrent && task.reviewer_agent_id && <section className="dr-submit">
+            <h3>独立复核 · {reviewer?.name ?? '成员已移除'}</h3>
+            <p>{task.relay_report || (task.relay_state === 'running' ? '复核运行中，尚未收到有效结论' :
+              task.relay_state === 'blocked' ? task.last_error : '制作已交付，等待你确认送复核。')}</p>
+            {waitingReview && <button type="button" className="dr-button" disabled={busy || Boolean(task.active_run_id)} onClick={()=>void relay()}>
+              {task.relay_state === 'blocked' ? '只重试复核' : '送交复核'}
+            </button>}
+            {bad && waitingReview && <p role="alert">{bad}</p>}
+          </section>}
           <details className="dr-criteria"><summary>对照验收条件</summary><p>{task.acceptance}</p></details>
           <div className="dr-meta">{current.origin !== 'manual' && <button type="button" className="dr-button" onClick={() => {close();void jump(task.room_id, current.receipt_id);}}>看原始回执</button>}
             <span>提交记录不代表已独立核验证据。</span></div>

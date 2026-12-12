@@ -241,6 +241,7 @@ export const api = {
     acceptance?: string;
     referenceImageIds?: string[];
     requiresImages?: boolean;
+    reviewerAgentId?: string;
     room_id?: string;
     title: string;
     description?: string;
@@ -268,6 +269,8 @@ export const api = {
     request<{ deliveries: CommissionDelivery[]; references: AttachmentRef[] }>(`/api/tasks/${encodeURIComponent(id)}/deliveries`, { signal }),
   submitDeliveryImages: (id: string, body: { imageIds: string[]; evidence: string }) =>
     request<{ task: TaskItem }>(`/api/tasks/${encodeURIComponent(id)}/deliveries`, { method: 'POST', body: JSON.stringify(body) }),
+  runRelayReview: (id: string, receiptId: string) =>
+    request<{ task: TaskItem }>(`/api/tasks/${encodeURIComponent(id)}/relay-review`, { method: 'POST', body: JSON.stringify({receiptId}) }),
   reviewTask: (id: string, body: { receiptId: string; decision: 'accept' | 'revise'; note?: string }) =>
     request<{ task: TaskItem }>(`/api/tasks/${id}/review`, { method: 'POST', body: JSON.stringify(body) }),
   answerCommission: (id: string, body: { receiptId: string; answer: string }) =>

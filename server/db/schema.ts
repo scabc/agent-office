@@ -190,6 +190,7 @@ export function initSchemaAndSeed(db: DatabaseSync, secrets?: SecretsStore): voi
   ensureColumn(db, 'tasks', 'active_run_id', 'TEXT');
   ensureColumn(db, 'tasks', 'last_error', 'TEXT');
   ensureColumn(db, 'tasks', 'requires_images', 'INTEGER NOT NULL DEFAULT 0');
+  for (const col of ['reviewer_agent_id', 'relay_state', 'relay_receipt_id', 'relay_report']) ensureColumn(db, 'tasks', col, 'TEXT');
   ensureColumn(db, 'tasks', 'clarification_options', 'TEXT');
   ensureColumn(db, 'tasks', 'clarification_reply', 'TEXT');
   for (const key of ['acceptance', 'receipt_message_id', 'waiting_for', 'revision_feedback', 'handoff_note']) {

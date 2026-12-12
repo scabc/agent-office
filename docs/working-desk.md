@@ -11,7 +11,7 @@ The office still exists. The new entry point is the desk: a small inbox for deci
 
 Try with Node 22.13+ (Node 24 used for verification): `npm ci`, then `npm run build` and `npm start`. Add a Mock agent in Agent Studio for the no-key demo. Its delivery is explicitly a fixture, not a report about external work. Use a separate data directory when evaluating the branch alongside an existing installation.
 
-Not yet in this preview: agent-to-agent claim acknowledgement, non-CLI automatic image delivery and pixel-level visual diffs, and a richer visual office projection. Existing integrations are not a substitute for testing external provider behavior.
+Not yet in this preview: automatic agent-to-agent claim acknowledgement, non-CLI automatic image delivery and pixel-level visual diffs, and a richer visual office projection. Existing integrations are not a substitute for testing external provider behavior.
 
 ## Automatic delivery from a local CLI
 
@@ -26,3 +26,7 @@ Agent Office validates the files and copies them to its local attachment store b
 ### One-line commissions
 
 The desk suggests acceptance text locally from explicit constraints, formats, and quantities already present in the brief. You can adjust it; if nothing concrete is found it asks you to write the condition. No extra model request is made. A commissioned agent can ask a material question by returning a wait receipt with `question:true`, and optional `options` (2–3 short answers). Answer from the desk to save the reply on the existing task and run the same assignee again. This starts a new turn on that commission, not a suspended process resume. Answering does not alter approvals.
+
+### Independent review (two-step preview)
+
+Optionally choose a second agent before dispatch. Once production submits a version, open the delivery tray and choose **送交复核** to send the original criteria, reference images and that version to the reviewer. An independent review receipt is required before human acceptance; an agent recommendation is not human sign-off. An offline reviewer, duplicate request, or interrupted run does not replace production and never automatically re-runs it. Choose **只重试复核** after a blocked run. Image review is limited to compatible API adapters; review only a real image-capable model. The review runner does not execute proposed Office actions. Local CLI permissions remain those configured by the user; choose a suitable restricted reviewer.

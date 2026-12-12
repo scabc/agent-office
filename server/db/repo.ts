@@ -313,6 +313,8 @@ export class OfficeRepo {
     const res = this.db
       .prepare("UPDATE agents SET status = 'idle' WHERE status IN ('thinking', 'working')")
       .run();
+    this.db.prepare(`UPDATE tasks SET active_run_id = NULL, relay_state = 'blocked',
+      last_error = '复核中断；请检查现场，只重试复核' WHERE relay_state = 'running' AND active_run_id IS NOT NULL`).run();
     this.db.prepare(`UPDATE tasks SET active_run_id = NULL,
       status = CASE WHEN acceptance IS NOT NULL THEN 'todo' ELSE status END,
       last_error = CASE WHEN acceptance IS NOT NULL THEN '上次运行中断，未自动重试' ELSE last_error END
@@ -1092,6 +1094,7 @@ export class OfficeRepo {
     deliverable_summary?: string | null;
     acceptance?: string | null;
     requires_images?: boolean;
+    reviewer_agent_id?: string | null;
   }): TaskItem {
     const id = `task-${crypto.randomUUID()}`;
     const now = new Date().toISOString();
@@ -1099,8 +1102,8 @@ export class OfficeRepo {
       .prepare(
         `INSERT INTO tasks (
           id, room_id, title, description, status, priority, assignee_agent_id,
-          department_id, source_message_id, deliverable_summary, created_at, updated_at, acceptance, requires_images
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          department_id, source_message_id, deliverable_summary, created_at, updated_at, acceptance, requires_images, reviewer_agent_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -1117,6 +1120,7 @@ export class OfficeRepo {
         now,
         input.acceptance?.trim() || null,
         input.requires_images ? 1 : 0,
+        input.reviewer_agent_id ?? null,
       );
     return this.getTask(id)!;
   }
@@ -1181,7 +1185,7 @@ export class OfficeRepo {
 
   handoffCommission(id: string, from: string, to: string, note: string): TaskItem | undefined {
     const current = this.getTask(id);
-    if (!current || !current.acceptance || current.status !== 'todo' || current.active_run_id || current.assignee_agent_id !== from || from === to) return undefined;
+    if (!current || current.reviewer_agent_id === to || !current.acceptance || current.status !== 'todo' || current.active_run_id || current.assignee_agent_id !== from || from === to) return undefined;
     const target = this.getAgentPublic(to);
     const room = this.getRoom(current.room_id);
     if (!target || target.status === 'offline' || !room || (room.type === 'meeting' && !room.member_agent_ids?.includes(to))) return undefined;
@@ -1217,6 +1221,7 @@ export class OfficeRepo {
         .run(receipt, id, evidence, prior.revision_feedback ?? null, now, JSON.stringify(images));
       this.db.prepare(`UPDATE tasks SET status = 'review', receipt_message_id = ?, deliverable_summary = ?,
         waiting_for = NULL, clarification_options = NULL, last_error = NULL, updated_at = ? WHERE id = ?`).run(receipt, evidence, now, id);
+      if (prior.reviewer_agent_id) this.db.prepare(`UPDATE tasks SET relay_state='ready', relay_receipt_id=?, relay_report=NULL WHERE id=?`).run(receipt,id);
       return this.getTask(id);
     });
   }
@@ -1240,12 +1245,28 @@ export class OfficeRepo {
     ).all(id)).map(({ images_json, ...row }) => ({ ...row, images: images_json ? JSON.parse(images_json) : [] }));
   }
 
+  claimRelayReview(id: string, receiptId: string, runId: string): TaskItem | undefined {
+    const r = this.db.prepare(`UPDATE tasks SET relay_state = 'running', active_run_id = ?, last_error = NULL, updated_at = ?
+      WHERE id = ? AND status = 'review' AND active_run_id IS NULL AND reviewer_agent_id IS NOT NULL
+      AND relay_state IN ('ready','blocked') AND receipt_message_id = ? AND relay_receipt_id = ?`)
+      .run(runId, new Date().toISOString(), id, receiptId, receiptId);
+    return Number(r.changes) ? this.getTask(id) : undefined;
+  }
+
+  finishRelayReview(id: string, runId: string, receiptId: string, result: { report?: string; error?: string }): TaskItem | undefined {
+    const r = this.db.prepare(`UPDATE tasks SET active_run_id = NULL, relay_state = ?, relay_report = ?, last_error = ?, updated_at = ?
+      WHERE id = ? AND relay_state = 'running' AND active_run_id = ? AND receipt_message_id = ? AND relay_receipt_id = ?`)
+      .run(result.report ? 'reported' : 'blocked', result.report ?? null, result.error ?? null, new Date().toISOString(), id, runId, receiptId, receiptId);
+    return Number(r.changes) ? this.getTask(id) : undefined;
+  }
+
   reviewCommission(id: string, receiptId: string, decision: 'accept' | 'revise', note?: string): TaskItem | undefined {
     return this.transaction(() => {
       const cleanNote = note?.trim() || null;
       const result = this.db.prepare(
         `UPDATE tasks SET status = ?, revision_feedback = ?, updated_at = ?
          WHERE id = ? AND acceptance IS NOT NULL AND status = 'review'
+          AND (reviewer_agent_id IS NULL OR relay_state = 'reported')
           AND active_run_id IS NULL AND receipt_message_id = ?`,
       ).run(decision === 'accept' ? 'done' : 'todo', decision === 'revise' ? cleanNote : null,
         new Date().toISOString(), id, receiptId);
@@ -1269,6 +1290,7 @@ export class OfficeRepo {
         outcome.receiptId, outcome.wait ?? null, outcome.options ? JSON.stringify(outcome.options) : null, now, id, runId);
       if (!Number(result.changes)) return undefined;
       if (delivered) {
+        if (prior?.reviewer_agent_id) this.db.prepare(`UPDATE tasks SET relay_state='ready', relay_receipt_id=?, relay_report=NULL WHERE id=?`).run(outcome.receiptId,id);
         this.db.prepare(`INSERT INTO commission_deliveries
           (receipt_id, task_id, evidence, requested_changes, created_at, images_json) VALUES (?, ?, ?, ?, ?, ?)`)
           .run(outcome.receiptId, id, outcome.summary!, prior?.revision_feedback ?? null, now, JSON.stringify(outcome.images ?? []));

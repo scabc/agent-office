@@ -28,6 +28,7 @@ export function WorkingDesk() {
   const criterion = (acceptance ?? extracted).trim();
   const missingCriterion = Boolean(brief.trim() && !criterion);
   const [owner, setOwner] = useState('');
+  const [reviewer, setReviewer] = useState('');
   const [busy, setBusy] = useState<'draft' | 'dispatch' | null>(null);
   const sending = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -39,13 +40,15 @@ export function WorkingDesk() {
     if (source) { setBrief(source.text.slice(0, 12000)); setAcceptance(null); setOwner(source.agentId ?? ''); }
   }, [source]);
   const pending = approvals.filter((a) => a.status === 'pending');
-  const queue = tasks.filter((t) => t.status === 'review' || t.waiting_for || t.last_error);
+  const queue = tasks.filter((t) => !t.active_run_id && (t.status === 'review' || t.waiting_for || t.last_error));
   const roomId = source?.roomId ?? activeRoomId;
   const room = rooms.find(r => r.id === roomId);
   const eligible = agents.filter(a => a.status !== 'offline' &&
     (room?.type !== 'meeting' || room.member_agent_ids?.includes(a.id)));
   const assignee = eligible.find(a => a.id === owner);
-  const dispatchBlock = !assignee ? '选好负责人即可派单，暂时不选也能存草稿。' :
+  const reviewerEligible = !reviewer || eligible.some(a=>a.id===reviewer && a.id!==owner &&
+    (!requiresImages || ['anthropic','gemini','openai_compat'].includes(a.adapter_type)));
+  const dispatchBlock = !reviewerEligible ? '请重选复核员。' : !assignee ? '选好负责人即可派单，暂时不选也能存草稿。' :
     requiresImages && assignee.adapter_type !== 'local_cli' ? '自动交图需要本地 CLI；可先存草稿。' : '';
   const drafts = tasks.filter(t => t.acceptance && t.status === 'todo' && !t.active_run_id && !t.last_error && !t.waiting_for);
   const activeRuns = tasks.filter(t => t.acceptance && t.active_run_id);
@@ -54,7 +57,7 @@ export function WorkingDesk() {
   const recentStatus = recentTask?.status === 'done' ? '已验收' :
     recentTask?.status === 'review' ? '已提交，待验收' :
     recentTask?.waiting_for || recentTask?.last_error || result?.message;
-  const ready = queue.filter((t) => t.status === 'review').length;
+  const ready = queue.filter(t => t.status === 'review' && (!t.reviewer_agent_id || t.relay_state === 'reported')).length;
 
   async function create(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -67,10 +70,10 @@ export function WorkingDesk() {
       const refs = await uploadCommissionImages(referenceFiles);
       const { task } = await api.createTask({
         room_id: roomId, source_message_id: source?.id, title: text.split('\n')[0].slice(0, 90), description: text,
-        acceptance: criterion, assignee_agent_id: assignee?.id ?? null,
+        acceptance: criterion, assignee_agent_id: assignee?.id ?? null, reviewerAgentId: reviewer || undefined,
         referenceImageIds: refs.map(r => r.id), requiresImages,
       });
-      setBrief(''); setAcceptance(null); setReferences([]); setRequiresImages(false);
+      setBrief(''); setAcceptance(null); setReferences([]); setRequiresImages(false); setReviewer('');
       if (fileInput.current) fileInput.current.value = '';
       setSource(null);
       if (intent === 'draft') {
@@ -106,7 +109,7 @@ export function WorkingDesk() {
           {pending.map((a) => <button className="wd-entry" key={a.id} onClick={() => openApprovalInGovernance(a.id)}>
             <span><small>等待审批</small><strong>{a.title}</strong></span><ArrowRight size={17}/></button>)}
           {queue.map((t) => <div key={t.id}><button className="wd-entry" onClick={() => t.waiting_for && t.clarification_options ? setQuestion(question?.id === t.id ? null : t) : t.status === 'review' && t.acceptance && t.receipt_message_id ? setReviewId(t.id) : openTaskInBoard(t.id)}>
-            <span><small>{t.status === 'review' ? t.receipt_message_id ? '可验收' : '旧任务 · 待审查' : t.waiting_for ? '等补充' : '运行有问题'}</small><strong>{t.title}</strong>
+            <span><small>{t.status === 'review' ? t.receipt_message_id ? t.relay_state === 'ready' ? '等提交复核' : t.relay_state === 'blocked' ? '复核受阻' : t.relay_state === 'running' ? '复核中' : '可验收' : '旧任务 · 待审查' : t.waiting_for ? '等补充' : '运行有问题'}</small><strong>{t.title}</strong>
             {t.status !== 'review' && <p>{t.waiting_for || t.last_error}</p>}</span><ArrowRight size={17}/></button>
             {question?.id === t.id && <CommissionQuestion task={question} close={() => setQuestion(null)} open={() => openTaskInBoard(t.id)}/>}
           </div>)}
@@ -147,6 +150,12 @@ export function WorkingDesk() {
             交付必须有图片</label>
           {requiresImages && <p className="wd-note">本地 CLI 可自动交图；也可在验收台手动提交。</p>}
           <label>负责人<select value={owner} onChange={(e) => setOwner(e.target.value)}><option value="">稍后指派</option>{eligible.map((a) => <option key={a.id} value={a.id}>{a.name}{a.adapter_type === 'local_cli' ? ' · 可自动交图' : ['anthropic','gemini','openai_compat'].includes(a.adapter_type) ? ' · 可传参考图（看模型）' : ''}</option>)}</select></label>
+          <details className="wd-runs"><summary>加一位独立复核员（可选）</summary>
+            <label>复核负责人<select value={reviewer} onChange={e=>setReviewer(e.target.value)}>
+              <option value="">不启用独立复核</option>
+              {eligible.filter(a=>a.id!==owner && (!requiresImages || ['anthropic','gemini','openai_compat'].includes(a.adapter_type))).map(a=><option key={a.id} value={a.id}>{a.name}</option>)}
+            </select></label><p className="wd-note">制作交付后，需确认把原资料和成品交给复核员；不会自动发出。</p>
+          </details>
           <div className="wd-dispatch-actions">
             <button className="wd-draft" type="submit" value="draft" disabled={Boolean(busy) || !brief.trim() || !criterion}>
               {busy === 'draft' ? '保存中…' : '只存草稿'}

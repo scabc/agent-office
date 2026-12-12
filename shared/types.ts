@@ -241,6 +241,10 @@ export interface TaskItem {
   deliverable_summary: string | null;
   acceptance?: string | null;
   requires_images?: number;
+  reviewer_agent_id?: string | null;
+  relay_state?: 'ready' | 'running' | 'blocked' | 'reported' | null;
+  relay_receipt_id?: string | null;
+  relay_report?: string | null;
   receipt_message_id?: string | null;
   waiting_for?: string | null;
   clarification_options?: string | null;
