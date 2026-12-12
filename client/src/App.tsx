@@ -1,5 +1,6 @@
 import React, { Suspense, useEffect } from 'react';
 import { useShallow } from 'zustand/react/shallow';
+import { WorkingDesk } from './components/WorkingDesk';
 import { ChatView } from './components/ChatView';
 import { CloseIcon, SpinnerIcon, WarningIcon } from './components/icons';
 import { LoginGate } from './components/LoginGate';
@@ -136,6 +137,7 @@ export const App: React.FC = () => {
 
       <main className="flex-1 flex min-h-0 overflow-hidden">
         <PrimaryRail />
+        {activeZone === 'desk' && <WorkingDesk />}
 
         {/* Zone 1: 协作 (Rooms + Chat / Split / 2.5D / Overview) */}
         {activeZone === 'collab' && (

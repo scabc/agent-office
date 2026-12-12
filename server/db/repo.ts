@@ -311,7 +311,10 @@ export class OfficeRepo {
     const res = this.db
       .prepare("UPDATE agents SET status = 'idle' WHERE status IN ('thinking', 'working')")
       .run();
-    this.db.prepare('UPDATE tasks SET active_run_id = NULL WHERE active_run_id IS NOT NULL').run();
+    this.db.prepare(`UPDATE tasks SET active_run_id = NULL,
+      status = CASE WHEN acceptance IS NOT NULL THEN 'todo' ELSE status END,
+      last_error = CASE WHEN acceptance IS NOT NULL THEN '上次运行中断，未自动重试' ELSE last_error END
+      WHERE active_run_id IS NOT NULL`).run();
     return Number(res.changes ?? 0);
   }
 
@@ -1085,6 +1088,7 @@ export class OfficeRepo {
     department_id?: string | null;
     source_message_id?: string | null;
     deliverable_summary?: string | null;
+    acceptance?: string | null;
   }): TaskItem {
     const id = `task-${crypto.randomUUID()}`;
     const now = new Date().toISOString();
@@ -1092,8 +1096,8 @@ export class OfficeRepo {
       .prepare(
         `INSERT INTO tasks (
           id, room_id, title, description, status, priority, assignee_agent_id,
-          department_id, source_message_id, deliverable_summary, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          department_id, source_message_id, deliverable_summary, created_at, updated_at, acceptance
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -1108,6 +1112,7 @@ export class OfficeRepo {
         input.deliverable_summary ?? null,
         now,
         now,
+        input.acceptance?.trim() || null,
       );
     return this.getTask(id)!;
   }
@@ -1161,13 +1166,46 @@ export class OfficeRepo {
       const res = this.db
         .prepare(
           `UPDATE tasks
-           SET active_run_id = ?, status = 'in_progress', last_error = NULL, updated_at = ?
+           SET active_run_id = ?, status = 'in_progress', last_error = NULL, waiting_for = NULL, updated_at = ?
            WHERE id = ? AND active_run_id IS NULL`,
         )
         .run(runId, now, taskId);
       if (Number(res.changes) === 0) return undefined;
       return this.getTask(taskId);
     });
+  }
+
+  handoffCommission(id: string, from: string, to: string, note: string): TaskItem | undefined {
+    const current = this.getTask(id);
+    if (!current || !current.acceptance || current.status !== 'todo' || current.active_run_id || current.assignee_agent_id !== from || from === to) return undefined;
+    const target = this.getAgentPublic(to);
+    const room = this.getRoom(current.room_id);
+    if (!target || target.status === 'offline' || !room || (room.type === 'meeting' && !room.member_agent_ids?.includes(to))) return undefined;
+    const result = this.db.prepare(
+      `UPDATE tasks SET assignee_agent_id = ?, department_id = ?, handoff_note = ?, waiting_for = NULL,
+       last_error = NULL, updated_at = ? WHERE id = ? AND status = 'todo' AND active_run_id IS NULL AND assignee_agent_id = ?`,
+    ).run(to, target.department_id, note.trim(), new Date().toISOString(), id, from);
+    return Number(result.changes) ? this.getTask(id) : undefined;
+  }
+
+  reviewCommission(id: string, receiptId: string, decision: 'accept' | 'revise', note?: string): TaskItem | undefined {
+    const result = this.db.prepare(
+      `UPDATE tasks SET status = ?, revision_feedback = ?, updated_at = ?
+       WHERE id = ? AND acceptance IS NOT NULL AND status = 'review'
+        AND active_run_id IS NULL AND receipt_message_id = ?`,
+    ).run(decision === 'accept' ? 'done' : 'todo', decision === 'revise' ? note?.trim() || null : null,
+      new Date().toISOString(), id, receiptId);
+    return Number(result.changes) ? this.getTask(id) : undefined;
+  }
+
+  finishCommissionRun(id: string, runId: string, outcome: { receiptId: string | null; summary?: string; wait?: string }): TaskItem | undefined {
+    const result = this.db.prepare(
+      `UPDATE tasks SET active_run_id = NULL, status = ?, deliverable_summary = ?,
+       receipt_message_id = ?, waiting_for = ?, updated_at = ?
+       WHERE id = ? AND active_run_id = ?`,
+    ).run(outcome.summary ? 'review' : 'todo', outcome.summary ?? null, outcome.receiptId,
+      outcome.wait ?? null, new Date().toISOString(), id, runId);
+    return Number(result.changes) ? this.getTask(id) : undefined;
   }
 
   finishTaskRun(

@@ -89,6 +89,8 @@ export const TasksZoneView: React.FC = () => {
   const [filterAgent, setFilterAgent] = useState<string>('all');
   const [filterDept, setFilterDept] = useState<string>('all');
   const [filterPriority, setFilterPriority] = useState<string>('all');
+  const [handoffs, setHandoffs] = useState<Record<string, { target: string; note: string }>>({});
+  const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
 
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
@@ -162,6 +164,26 @@ export const TasksZoneView: React.FC = () => {
     }
   };
 
+  const handleReview = async (task: TaskItem, decision: 'accept' | 'revise') => {
+    if (!task.receipt_message_id) return;
+    setBusyTaskId(task.id);
+    try {
+      await api.reviewTask(task.id, { receiptId: task.receipt_message_id, decision, note: reviewNotes[task.id] });
+      setReviewNotes((prev) => ({ ...prev, [task.id]: '' }));
+    } catch (err) { setError((err as Error).message); }
+    finally { setBusyTaskId(null); }
+  };
+
+  const handleHandoff = async (task: TaskItem) => {
+    const form = handoffs[task.id];
+    if (!task.assignee_agent_id || !form?.target || !form.note.trim()) return;
+    setBusyTaskId(task.id);
+    try {
+      await api.handoffTask(task.id, { fromAgent: task.assignee_agent_id, toAgent: form.target, note: form.note });
+      setHandoffs((prev) => ({ ...prev, [task.id]: { target: '', note: '' } }));
+    } catch (err) { setError((err as Error).message); }
+    finally { setBusyTaskId(null); }
+  };
   const handleDeleteTask = async (id: string) => {
     setBusyTaskId(id);
     try {
@@ -396,7 +418,7 @@ export const TasksZoneView: React.FC = () => {
                                   <RoomIcon size={11} />
                                   <span className="truncate">{room?.name || '主办公室'}</span>
                                 </span>
-                                {task.status !== 'done' && !task.active_run_id && (
+                                {task.status !== 'done' && (!task.acceptance || task.status === 'todo') && (!task.acceptance || task.status === 'todo') && !task.active_run_id && (
                                   <button
                                     type="button"
                                     disabled={busyTaskId === task.id}
@@ -535,8 +557,14 @@ export const TasksZoneView: React.FC = () => {
                 )}
               </div>
 
+              {selectedTask.acceptance && <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs space-y-2">
+                <h4 className="font-semibold">验收条件</h4>
+                <p className="whitespace-pre-wrap break-words">{selectedTask.acceptance}</p>
+                {selectedTask.waiting_for && <p className="text-amber-900">待补充：{selectedTask.waiting_for}</p>}
+                {selectedTask.revision_feedback && <p>本轮返工：{selectedTask.revision_feedback}</p>}
+              </div>}
               {/* Phase Selector */}
-              <div className="space-y-1.5">
+              {!selectedTask.acceptance && <div className="space-y-1.5">
                 <label className="block text-[11px] font-medium text-gray-500">阶段状态</label>
                 <div className="grid grid-cols-4 gap-1 ao-segmented !h-auto p-1">
                   {COLUMNS.map((c) => (
@@ -551,8 +579,27 @@ export const TasksZoneView: React.FC = () => {
                     </button>
                   ))}
                 </div>
-              </div>
+              </div>}
 
+              {selectedTask.handoff_note && <p className="rounded-lg bg-blue-50 p-3 text-xs">交接事项：{selectedTask.handoff_note}</p>}
+              {selectedTask.acceptance && selectedTask.assignee_agent_id && selectedTask.status === 'todo' &&
+                <details className="rounded-lg border border-gray-200 p-3 text-xs space-y-2">
+                  <summary className="cursor-pointer font-semibold">把这一步交给另一位</summary>
+                  <select className="ao-input w-full" aria-label="下一位负责人"
+                    value={handoffs[selectedTask.id]?.target || ''}
+                    onChange={(e) => setHandoffs((prev) => ({ ...prev, [selectedTask.id]: { target: e.target.value, note: prev[selectedTask.id]?.note || '' } }))}>
+                    <option value="">选择下一位负责人</option>
+                    {agents.filter((a) => a.id !== selectedTask.assignee_agent_id && a.status !== 'offline' &&
+                      (selectedRoom?.type !== 'meeting' || selectedRoom.member_agent_ids?.includes(a.id)))
+                      .map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                  </select>
+                  <textarea className="ao-input w-full" aria-label="还需要做什么" placeholder="还需要做什么？" maxLength={2000}
+                    value={handoffs[selectedTask.id]?.note || ''}
+                    onChange={(e) => setHandoffs((prev) => ({ ...prev, [selectedTask.id]: { target: prev[selectedTask.id]?.target || '', note: e.target.value } }))}/>
+                  <button type="button" className="ao-btn ao-btn-ghost" disabled={busyTaskId === selectedTask.id ||
+                    !handoffs[selectedTask.id]?.target || !handoffs[selectedTask.id]?.note.trim()}
+                    onClick={() => void handleHandoff(selectedTask)}>确认交接，不自动运行</button>
+                </details>}
               {/* Owner & Department Assignment */}
               <div className="ao-kpi-tile p-3 space-y-2.5">
                 <div className="text-[11px] font-medium text-gray-500">执行负责人</div>
@@ -592,6 +639,7 @@ export const TasksZoneView: React.FC = () => {
                 )}
 
                 <select
+                  disabled={Boolean(selectedTask.acceptance && selectedTask.assignee_agent_id)}
                   value={selectedTask.assignee_agent_id || ''}
                   onChange={(e) => {
                     const aid = e.target.value || null;
@@ -628,7 +676,7 @@ export const TasksZoneView: React.FC = () => {
                 <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 space-y-1">
                   <div className="text-[11px] font-semibold text-emerald-800 inline-flex items-center gap-1">
                     <CheckIcon size={12} active />
-                    <span>最新交付摘要</span>
+                    <span>{selectedTask.acceptance ? selectedTask.status === 'todo' ? '上一版交付' : 'Agent 提交的证据' : '最新交付摘要'}</span>
                   </div>
                   <p className="text-xs text-emerald-950 leading-relaxed whitespace-pre-wrap">
                     {selectedTask.deliverable_summary}
@@ -636,6 +684,19 @@ export const TasksZoneView: React.FC = () => {
                 </div>
               )}
 
+              {selectedTask.receipt_message_id && <button type="button" className="ao-btn ao-btn-ghost w-full"
+                onClick={() => void jumpToRoomMessage(selectedTask.room_id, selectedTask.receipt_message_id)}>查看 agent 原始回执</button>}
+              {selectedTask.acceptance && selectedTask.status === 'review' && selectedTask.receipt_message_id && (
+                <div className="space-y-2 rounded-lg border border-gray-200 p-3">
+                  <label className="block text-xs" htmlFor="commission-note">不通过时，指定只改什么</label>
+                  <textarea id="commission-note" className="ao-input w-full" rows={3} maxLength={2000}
+                    value={reviewNotes[selectedTask.id] || ''}
+                    onChange={(e) => setReviewNotes((prev) => ({ ...prev, [selectedTask.id]: e.target.value }))}/>
+                  <div className="flex gap-2">
+                    <button type="button" className="ao-btn ao-btn-primary" disabled={busyTaskId === selectedTask.id} onClick={() => void handleReview(selectedTask, 'accept')}>验收通过</button>
+                    <button type="button" className="ao-btn ao-btn-ghost" disabled={busyTaskId === selectedTask.id || !reviewNotes[selectedTask.id]?.trim()} onClick={() => void handleReview(selectedTask, 'revise')}>退回修改</button>
+                  </div>
+                </div>)}
               {/* Room / Discussion Link */}
               <div className="ao-kpi-tile p-3 space-y-2">
                 <div className="text-[11px] font-medium text-gray-500">关联协作房间</div>
@@ -657,7 +718,7 @@ export const TasksZoneView: React.FC = () => {
             </div>
 
             <div className="p-3.5 border-t border-[var(--ao-border-subtle)] bg-black/[0.02] flex items-center gap-2">
-              {selectedTask.status !== 'done' && (
+              {selectedTask.status !== 'done' && (!selectedTask.acceptance || selectedTask.status === 'todo' || selectedTask.active_run_id) && (
                 <button
                   type="button"
                   disabled={Boolean(selectedTask.active_run_id) || busyTaskId === selectedTask.id}

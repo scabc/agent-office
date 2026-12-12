@@ -55,6 +55,8 @@ export const Office25DView: React.FC = React.memo(() => {
     rooms,
     discussions,
     approvals,
+    tasks,
+    openTaskInBoard,
     animationsEnabled,
     reduceMotion,
     defaultOfficeZoom,
@@ -77,6 +79,8 @@ export const Office25DView: React.FC = React.memo(() => {
       rooms: s.rooms,
       discussions: s.discussions,
       approvals: s.approvals,
+      tasks: s.tasks,
+      openTaskInBoard: s.openTaskInBoard,
       animationsEnabled: s.settings.animationsEnabled,
       reduceMotion: s.settings.reduceMotion,
       defaultOfficeZoom: s.settings.defaultOfficeZoom,
@@ -456,6 +460,7 @@ export const Office25DView: React.FC = React.memo(() => {
   const loungeAgentsCount = agents.filter((a) => a.status === 'idle').length;
   const onlineAgentsCount = agents.filter((a) => a.status !== 'offline').length;
   const selectedAgent = agents.find((a) => a.id === selectedAgentId);
+  const selectedCommission = selectedAgent && tasks.find((t) => t.assignee_agent_id === selectedAgent.id && t.acceptance && t.status !== 'done');
   void overlayTick;
 
   return (
@@ -528,6 +533,11 @@ export const Office25DView: React.FC = React.memo(() => {
             style={{ backgroundColor: selectedAgent.color }}
           />
           <span className="font-semibold text-gray-900 pr-1">{selectedAgent.name}</span>
+          {selectedCommission && <button type="button"
+            className="h-6 max-w-64 truncate rounded bg-emerald-50 px-2 text-emerald-900"
+            onClick={() => openTaskInBoard(selectedCommission.id)}>
+            {selectedCommission.status === 'review' ? '查看交付' : '打开委托'} · {selectedCommission.title}
+          </button>}
           <button
             type="button"
             onClick={() => appendMentionToComposer(selectedAgent.name)}

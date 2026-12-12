@@ -24,6 +24,11 @@ export class MockAdapter implements AgentAdapter {
 
   async runTurn(ctx: TurnContext): Promise<TurnResult> {
     const prompt = ctx.triggerPrompt;
+    if (ctx.maxHops === 1 && prompt.includes('OFFICE_RECEIPT:')) {
+      // Deliberately local fixture: never pretend a demo made an external observation.
+      const evidence = '本地演示回执：工作台已收到一份可审查的正文。未访问外部服务或进行真实验收。';
+      return { text: '这是零密钥演示，不代表真实任务已完成。\nOFFICE_RECEIPT: ' + JSON.stringify({ kind: 'deliver', evidence }), proposedActions: [] };
+    }
     const peers = ctx.allAgents.filter((a) => a.id !== ctx.agent.id && a.status !== 'offline');
     const otherDeptPeer = peers.find((a) => a.department_id !== ctx.agent.department_id) || peers[0];
     const deptName = ctx.department?.name || '本部门';

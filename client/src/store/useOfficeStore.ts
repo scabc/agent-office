@@ -18,7 +18,7 @@ import type {
 } from '@shared/types';
 import { api, setUnauthorizedHandler } from '../api/client';
 
-export type PrimaryZone = 'collab' | 'tasks' | 'governance' | 'assets';
+export type PrimaryZone = 'desk' | 'collab' | 'tasks' | 'governance' | 'assets';
 export type ViewMode = 'split' | 'chat' | 'office' | 'overview';
 export type TasksViewMode = 'board' | 'list';
 export type GovernanceViewMode = 'queue' | 'audit' | 'quotas' | 'logs';
@@ -132,6 +132,8 @@ interface OfficeState {
   toggleSidebar: () => void;
   selectAgent: (agentId: string | null) => void;
   setSelectedTaskId: (taskId: string | null) => void;
+  commissionSource: { id: string; roomId: string; text: string; agentId?: string } | null;
+  openCommissionDraft: (source: { id: string; roomId: string; text: string; agentId?: string } | null) => void;
   openTaskInBoard: (taskId: string) => void;
   openApprovalInGovernance: (approvalId?: string | null) => void;
   openAgentStudio: (mode: 'create' | 'edit', agentId?: string | null) => void;
@@ -312,7 +314,8 @@ export const useOfficeStore = create<OfficeState>((set, get) => ({
   standaloneStreams: {},
   agentLiveAction: {},
 
-  activeZone: 'collab',
+  activeZone: 'desk',
+  commissionSource: null,
   viewMode: 'split',
   tasksViewMode: 'board',
   governanceViewMode: 'queue',
@@ -925,6 +928,8 @@ export const useOfficeStore = create<OfficeState>((set, get) => ({
   selectAgent: (agentId) => set({ selectedAgentId: agentId }),
 
   setSelectedTaskId: (taskId) => set({ selectedTaskId: taskId }),
+
+  openCommissionDraft: (source) => set({ activeZone: 'desk', commissionSource: source, selectedAgentId: null }),
 
   openTaskInBoard: (taskId) =>
     set({

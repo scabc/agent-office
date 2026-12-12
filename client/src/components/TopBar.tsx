@@ -63,7 +63,7 @@ export const TopBar: React.FC = React.memo(() => {
             ? '任务执行看板'
             : s.activeZone === 'governance'
               ? '治理与审计中心'
-              : '资产与 Agent Studio';
+              : s.activeZone === 'desk' ? '我的工作台' : '资产与 Agent Studio';
       return {
         activeZone: s.activeZone,
         connected: s.connected,

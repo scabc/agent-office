@@ -92,6 +92,10 @@ export const MessageBubble: React.FC<MessageBubbleProps> = React.memo(({
     }
   };
 
+  const openCommission = () => useOfficeStore.getState().openCommissionDraft({
+    id: message.id, roomId: message.room_id, text: message.content,
+    agentId: message.sender_type === 'agent' ? message.sender_id : undefined,
+  });
   const handleCopy = () => {
     void navigator.clipboard?.writeText(message.content).then(() => {
       setCopied(true);
@@ -300,6 +304,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = React.memo(({
               <TaskBoardIcon size={12} active={savedNotice === 'task'} />
               <span>{savedNotice === 'task' ? '已建任务' : '转任务'}</span>
             </button>
+            <button type="button" onClick={openCommission} className="ao-btn ao-btn-ghost">写委托单</button>
             {agent && (
               <button
                 type="button"

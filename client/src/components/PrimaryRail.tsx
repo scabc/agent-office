@@ -46,6 +46,7 @@ export const PrimaryRail: React.FC = React.memo(() => {
     badgeTone?: 'amber' | 'neutral';
     Icon: React.FC<{ size?: number; active?: boolean }>;
   }[] = [
+    { id: 'desk', label: '工作台', Icon: ZoneTasksIcon },
     { id: 'collab', label: '协作', Icon: ZoneCollabIcon },
     {
       id: 'tasks',
@@ -91,6 +92,7 @@ export const PrimaryRail: React.FC = React.memo(() => {
               }}
               onClick={() => setActiveZone(item.id)}
               title={item.label}
+              aria-current={isActive ? 'page' : undefined}
               className="ao-rail-item"
             >
               <Glyph size={18} active={isActive} />

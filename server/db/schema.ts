@@ -178,6 +178,9 @@ export function initSchemaAndSeed(db: DatabaseSync, secrets?: SecretsStore): voi
   // Idempotent column migrations for existing v3 databases
   ensureColumn(db, 'tasks', 'active_run_id', 'TEXT');
   ensureColumn(db, 'tasks', 'last_error', 'TEXT');
+  for (const key of ['acceptance', 'receipt_message_id', 'waiting_for', 'revision_feedback', 'handoff_note']) {
+    ensureColumn(db, 'tasks', key, 'TEXT');
+  }
   ensureColumn(db, 'memories', 'source_room_id', 'TEXT');
   ensureColumn(db, 'memories', 'superseded_by', 'TEXT');
   db.exec('CREATE INDEX IF NOT EXISTS idx_tasks_active_run ON tasks(active_run_id);');

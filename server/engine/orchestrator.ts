@@ -3,6 +3,7 @@ import type { AgentPublic, AttachmentRef, CliDiagnosticMeta, Department, Discuss
 import { getAdapter } from '../adapters/index.ts';
 import { CliExecutionError, resolveCliTimeoutPolicy } from '../adapters/localCli.ts';
 import type { AgentInternal, OfficeRepo } from '../db/repo.ts';
+import { parseCommissionReceipt } from './commissionReceipt.ts';
 import { BrainEngine } from './brain.ts';
 import type { ExtensionHost } from './extensions.ts';
 import type { OfficeHub } from './hub.ts';
@@ -23,6 +24,7 @@ export interface FlowTurnOutcome {
   replyToId: string | null;
   hop: number;
   status: 'ok' | 'error' | 'quota_exceeded' | 'aborted';
+  waitingApproval?: boolean;
 }
 
 export interface FlowOutcome {
@@ -221,6 +223,7 @@ export class Orchestrator {
     content: string;
     replyToId?: string | null;
     attachments?: AttachmentRef[];
+    targetAgentId?: string;
   }): { userMessage: Message; processingPromise: Promise<void>; outcomePromise: Promise<FlowOutcome> } {
     const allAgents = this.repo.listAgentsInternal();
     const allDepartments = this.repo.listDepartments();
@@ -260,6 +263,16 @@ export class Orchestrator {
         content: input.content,
         userMessage,
       });
+    }
+
+    // A commission is addressed by stable ID, not an @ string in its content.
+    if (input.targetAgentId) {
+      const target = this.getEligibleRoomAgents(input.roomId, allAgents, true).eligible
+        .find((a) => a.id === input.targetAgentId);
+      const outcomePromise = target
+        ? this.trackFlowPromise(this.runCollaborationFlow(input.roomId, userMessage, [target], input.attachments, { directOnly: true }))
+        : Promise.resolve({ turns: [], aborted: false });
+      return { userMessage, processingPromise: outcomePromise.then(() => undefined), outcomePromise };
     }
 
     const trimmed = input.content.trim();
@@ -1002,6 +1015,7 @@ export class Orchestrator {
       roomId,
       content: dispatchPrompt,
       replyToId: task.source_message_id ?? null,
+      ...(task.acceptance && task.assignee_agent_id ? { targetAgentId: task.assignee_agent_id } : {}),
     });
 
     const settledPromise = outcomePromise.then(
@@ -1022,7 +1036,7 @@ export class Orchestrator {
           const directTurns = outcome.turns.filter(
             (t) => t.hop === 1 && t.replyToId === userMessage.id,
           );
-          const evaluated = directTurns.length > 0 ? directTurns : outcome.turns;
+          const evaluated = task.acceptance || directTurns.length > 0 ? directTurns : outcome.turns;
           const okTurns = evaluated.filter((t) => t.status === 'ok');
           const failedTurn = evaluated.find(
             (t) => t.status === 'error' || t.status === 'quota_exceeded',
@@ -1030,7 +1044,15 @@ export class Orchestrator {
           const lastOk = okTurns[okTurns.length - 1];
 
           let updated: TaskItem | undefined;
-          if (lastOk && !failedTurn) {
+          if (task.acceptance && lastOk && !failedTurn) {
+            const receipt = parseCommissionReceipt(lastOk.content);
+            const evidence = lastOk.waitingApproval ? undefined : receipt?.kind === 'deliver' ? receipt.evidence : undefined;
+            const reason = lastOk.waitingApproval ? '等待审批，尚不可验收' : receipt?.kind === 'wait' ? receipt.reason : undefined;
+            updated = this.repo.finishCommissionRun(task.id, runId, {
+              receiptId: lastOk.messageId, summary: evidence || undefined,
+              wait: evidence ? undefined : reason || '已回复，尚无明确交付证据',
+            });
+          } else if (lastOk && !failedTurn) {
             updated = this.repo.finishTaskRun(task.id, runId, {
               ok: true,
               deliverableSummary: lastOk.content.slice(0, 280),
@@ -1150,7 +1172,7 @@ export class Orchestrator {
     triggerMessage: Message,
     initialTargets: AgentInternal[],
     attachments?: AttachmentRef[],
-    opts?: { flowAbort?: AbortController; flowGeneration?: number },
+    opts?: { flowAbort?: AbortController; flowGeneration?: number; directOnly?: boolean },
   ): Promise<FlowOutcome> {
     interface QueueItem {
       agent: AgentInternal;
@@ -1177,7 +1199,7 @@ export class Orchestrator {
 
     let resolvedAttachments: ResolvedAttachment[] | null = null;
     let discussion: Discussion | undefined;
-    const maxHops = this.getMaxHops();
+    const maxHops = opts?.directOnly ? 1 : this.getMaxHops();
     const maxFlowTurns = Math.min(Math.max(maxHops * Math.max(initialTargets.length, 3), maxHops), 24);
     let executedTurns = 0;
     const turnOutcomes: FlowTurnOutcome[] = [];
@@ -1543,14 +1565,15 @@ export class Orchestrator {
                   },
                 });
                 this.hub.broadcast({ type: 'message:created', payload: savedMessage });
-                turnOutcomes.push({
+                const turnOutcome: FlowTurnOutcome = {
                   messageId: savedMessage.id,
                   agentId: freshAgent.id,
                   content: savedMessage.content,
                   replyToId: task.replyToId,
                   hop: task.hop,
                   status: turnStatus,
-                });
+                };
+                turnOutcomes.push(turnOutcome);
 
                 if (discussion) {
                   const latestDisc = this.repo.getDiscussion(discussion.id) ?? discussion;
@@ -1592,6 +1615,7 @@ export class Orchestrator {
                   }
                 }
 
+                turnOutcome.waitingApproval = intercepted;
                 if (!intercepted) {
                   this.restoreStatus(freshAgent.id);
                 }
@@ -1619,7 +1643,7 @@ export class Orchestrator {
                 // Open Agent-to-Agent Collaboration check strictly within eligible room members
                 if (
                   !intercepted &&
-                  task.hop < maxHops &&
+                  !opts?.directOnly && task.hop < maxHops &&
                   executedTurns < maxFlowTurns &&
                   !flowAbort.signal.aborted &&
                   !this.admissionPaused &&

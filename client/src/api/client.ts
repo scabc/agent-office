@@ -237,6 +237,7 @@ export const api = {
 
   // Tasks
   createTask: (body: {
+    acceptance?: string;
     room_id?: string;
     title: string;
     description?: string;
@@ -258,6 +259,10 @@ export const api = {
     }>,
   ) => request<{ task: TaskItem }>(`/api/tasks/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteTask: (id: string) => request<{ ok: boolean }>(`/api/tasks/${id}`, { method: 'DELETE' }),
+  handoffTask: (id: string, body: { fromAgent: string; toAgent: string; note: string }) =>
+    request<{ task: TaskItem }>(`/api/tasks/${id}/handoff`, { method: 'POST', body: JSON.stringify(body) }),
+  reviewTask: (id: string, body: { receiptId: string; decision: 'accept' | 'revise'; note?: string }) =>
+    request<{ task: TaskItem }>(`/api/tasks/${id}/review`, { method: 'POST', body: JSON.stringify(body) }),
   dispatchTask: (id: string) =>
     request<{ ok: boolean; task: TaskItem; message: Message }>(`/api/tasks/${id}/dispatch`, {
       method: 'POST',

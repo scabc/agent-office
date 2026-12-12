@@ -228,6 +228,11 @@ export interface TaskItem {
   department_id: string | null;
   source_message_id: string | null;
   deliverable_summary: string | null;
+  acceptance?: string | null;
+  receipt_message_id?: string | null;
+  waiting_for?: string | null;
+  handoff_note?: string | null;
+  revision_feedback?: string | null;
   active_run_id?: string | null;
   last_error?: string | null;
   created_at: string;
