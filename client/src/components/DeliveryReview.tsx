@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { AttachmentRef, CommissionDelivery, TaskItem } from '@shared/types';
+import type { AttachmentRef, CommissionDelivery, ImageReviewPin, TaskItem } from '@shared/types';
 import { CommissionImages, uploadCommissionImages } from './CommissionImages';
+import { ReviewImagePins } from './ReviewImagePins';
 import { api } from '../api/client';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { ArrowRightIcon, CloseIcon } from './icons';
@@ -16,6 +17,8 @@ function ReviewDialog({ task, close }: { task: TaskItem; close: () => void }) {
   const [picked, setPicked] = useState<string | null>(null);
   const [compare, setCompare] = useState(false);
   const [note, setNote] = useState('');
+  const [pinDrafts, setPinDrafts] = useState<Record<string,ImageReviewPin[]>>({});
+  const [pinMode,setPinMode] = useState(false);
   const [imageFiles, setImageFiles] = useState<File[]>([]);
   const [imageEvidence, setImageEvidence] = useState('');
   const [bad, setBad] = useState('');
@@ -44,6 +47,12 @@ function ReviewDialog({ task, close }: { task: TaskItem; close: () => void }) {
   const isCurrent = current?.receipt_id === task.receipt_message_id && task.status === 'review';
   const waitingReview = Boolean(task.reviewer_agent_id && task.relay_state !== 'reported');
   const actionable = Boolean(current && isCurrent && !waitingReview);
+  const pins = current ? pinDrafts[current.receipt_id] ?? [] : [];
+  const validPins = pins.filter(p=>p.note.trim());
+  const mayRevise = Boolean((note.trim() || validPins.length) && validPins.length === pins.length);
+  function editPins(next: ImageReviewPin[]) {
+    if(current) setPinDrafts(x=>({...x,[current.receipt_id]:next}));
+  }
   const reviewer = useOfficeStore(s=>s.agents.find(a=>a.id===task.reviewer_agent_id));
   async function relay() {
     if (!current || !isCurrent || !waitingReview || task.active_run_id || busy) return;
@@ -53,9 +62,9 @@ function ReviewDialog({ task, close }: { task: TaskItem; close: () => void }) {
     finally{setBusy(false);}
   }
   async function decide(decision: 'accept' | 'revise') {
-    if (!actionable || !current || busy || (decision === 'revise' && !note.trim())) return;
+    if (!actionable || !current || busy || (decision === 'revise' && !mayRevise)) return;
     setBusy(true);setBad('');
-    try { await api.reviewTask(task.id, { receiptId: current.receipt_id, decision, note: note.trim() || undefined });close(); }
+    try { await api.reviewTask(task.id, { receiptId: current.receipt_id, decision, note: note.trim() || undefined, pins: decision === 'revise' ? validPins : undefined });close(); }
     catch (err) { setBad((err as Error).message); }
     finally { setBusy(false); }
   }
@@ -78,7 +87,7 @@ function ReviewDialog({ task, close }: { task: TaskItem; close: () => void }) {
         {!rows && data?.key !== key && <p role="status">正在读取版本…</p>}
         {data?.key === key && data.error && <><p role="alert">{data.error}</p><button className="dr-button" onClick={() => retry((i) => i + 1)}>重新读取</button></>}
         {rows?.length === 0 && <p>还没有可审阅的交付。</p>}
-        {rows?.map((r,i) => <button key={r.receipt_id} type="button" aria-pressed={current?.receipt_id === r.receipt_id} onClick={() => {setPicked(r.receipt_id);setCompare(false);}}
+        {rows?.map((r,i) => <button key={r.receipt_id} type="button" aria-pressed={current?.receipt_id === r.receipt_id} onClick={() => {setPicked(r.receipt_id);setCompare(false);setPinMode(false);}}
           className="dr-version"><strong>{rows.length < 50 ? '版本 ' + (rows.length - i) : i === 0 ? '当前版本' : '更早 · ' + i}</strong>
           <span>{r.decision === 'accept' ? '已通过' : r.decision === 'revise' ? '已退回' : '已提交'}</span></button>)}
         <button type="button" className="dr-button dr-task" onClick={() => {close();openTask(task.id);}}>查看完整委托 <ArrowRightIcon size={16}/></button>
@@ -97,10 +106,22 @@ function ReviewDialog({ task, close }: { task: TaskItem; close: () => void }) {
         </form>}
         {bad && !actionable && <p role="alert">{bad}</p>}
         {current && <><div className="dr-tools"><h3>交付成果</h3>{previous && <button type="button" aria-pressed={compare} className="dr-button" onClick={() => setCompare((v) => !v)}>{compare ? '结束对比' : '与上一版对比'}</button>}</div>
+          {actionable && !!current.images?.length && <button type="button" className="dr-button" aria-pressed={pinMode} onClick={()=>setPinMode(v=>!v)}>
+            {pinMode ? '退出图上批注' : '在图上批注'}
+          </button>}
           <div className={compare && previous ? 'dr-pair' : ''}>
             {compare && previous && <Deliverable row={previous} label="上一版" />}
-            <Deliverable row={current} label={compare ? '所选版本' : current.origin === 'manual' ? '手动提交' : 'Agent 提交'} />
+            <Deliverable row={current} label={compare ? '所选版本' : current.origin === 'manual' ? '手动提交' : 'Agent 提交'}
+              draftPins={pins} addPin={pinMode && actionable && pins.length < 12 ? p=>editPins([...pins,{...p,note:''}]) : undefined} />
           </div>
+          {actionable && pins.length > 0 && <section className="dr-submit" aria-label="本版图上批注">
+            {pins.map((p,i)=><div key={i} className="dr-pin-edit">
+              <label>批注 {i+1} · {current.images?.find(a=>a.id===p.imageId)?.name}
+                <input maxLength={240} value={p.note} placeholder="例如：标题向左移，保留原图形"
+                  onChange={e=>editPins(pins.map((v,j)=>i===j ? {...v,note:e.target.value}:v))}/>
+              </label><button type="button" className="dr-button" onClick={()=>editPins(pins.filter((_,j)=>i!==j))}>删掉 {i+1}</button>
+            </div>)}
+          </section>}
           {isCurrent && task.reviewer_agent_id && <section className="dr-submit">
             <h3>独立复核 · {reviewer?.name ?? '成员已移除'}</h3>
             <p>{task.relay_report || (task.relay_state === 'running' ? '复核运行中，尚未收到有效结论' :
@@ -119,22 +140,26 @@ function ReviewDialog({ task, close }: { task: TaskItem; close: () => void }) {
     {actionable && <footer className="dr-footer">
       <label>只改什么？<textarea value={note} maxLength={2000} placeholder="例如：第二条补上时间，其他保持不动。" onChange={(e) => setNote(e.target.value)} /></label>
       {bad && <p role="alert">{bad}</p>}
-      <div><button type="button" className="dr-button" disabled={busy || !note.trim()} onClick={() => void decide('revise')}>退回此版</button>
-      <button type="button" className="dr-button dr-accept" disabled={busy} onClick={() => void decide('accept')}>通过验收</button></div>
+      <div><button type="button" className="dr-button" disabled={busy || !mayRevise} onClick={() => void decide('revise')}>退回此版</button>
+      <button type="button" className="dr-button dr-accept" disabled={busy || pins.length > 0} onClick={() => void decide('accept')}>通过验收</button></div>
     </footer>}
   </dialog>;
 }
-function Deliverable({row,label}: { row: CommissionDelivery; label: string }) {
+function Deliverable({row,label,draftPins,addPin}: { row: CommissionDelivery; label: string; draftPins?: ImageReviewPin[];
+  addPin?: (p: Omit<ImageReviewPin,'note'>)=>void }) {
+  const visiblePins = draftPins?.length ? draftPins : row.pins ?? [];
   // Don't automatically embed remote content: opening a link is a deliberate reviewer action.
   const candidates = row.evidence.match(/https?:\/\/[^\s<>()\[\]"，。；]+/g) ?? [];
   const links = [...new Set(candidates)].filter((s) => {
     try { return ['http:', 'https:'].includes(new URL(s).protocol); } catch { return false; }
   }).slice(0, 10);
   return <article className="dr-paper"><div className="dr-paper-top"><h4>{label}</h4><time dateTime={row.created_at}>{new Date(row.created_at).toLocaleString()}</time></div>
-    {row.images?.length ? <CommissionImages images={row.images}/> : null}
+    {row.images?.length ? <ReviewImagePins images={row.images} pins={visiblePins} add={addPin}/> : null}
     {links.length > 0 && <div className="dr-links">{links.map((link) => <a href={link} key={link} target="_blank" rel="noopener noreferrer">{new URL(link).hostname} ↗</a>)}</div>}
     <div className="dr-evidence">{row.evidence}</div>
     {row.requested_changes && <p className="dr-annotation"><b>本版修改要求</b> {row.requested_changes}</p>}
+    {!!row.pins?.length && <ol className="dr-pin-notes">{row.pins.map((p,i)=><li key={i}>
+      <b>{i+1} · {row.images?.find(a=>a.id===p.imageId)?.name}</b> {p.note}</li>)}</ol>}
     {row.review_note && <p className="dr-annotation"><b>验收批注</b> {row.review_note}</p>}
   </article>;
 }

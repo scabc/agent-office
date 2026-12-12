@@ -25,6 +25,7 @@ import type {
   RoomStatus,
   SenderType,
   CommissionDelivery,
+  ImageReviewPin,
   AttachmentRef,
   TaskItem,
   TaskPriority,
@@ -1239,10 +1240,10 @@ export class OfficeRepo {
   }
 
   listCommissionDeliveries(id: string): CommissionDelivery[] {
-    return plainRows<CommissionDelivery & { images_json: string | null }>(this.db.prepare(
-      `SELECT receipt_id, evidence, requested_changes, decision, review_note, created_at, images_json, origin
+    return plainRows<CommissionDelivery & { images_json: string | null; pins_json: string | null }>(this.db.prepare(
+      `SELECT receipt_id, evidence, requested_changes, decision, review_note, created_at, images_json, origin, pins_json
        FROM commission_deliveries WHERE task_id = ? ORDER BY rowid DESC LIMIT 50`,
-    ).all(id)).map(({ images_json, ...row }) => ({ ...row, images: images_json ? JSON.parse(images_json) : [] }));
+    ).all(id)).map(({ images_json, pins_json, ...row }) => ({ ...row, images: images_json ? JSON.parse(images_json) : [], pins: pins_json ? JSON.parse(pins_json) : [] }));
   }
 
   claimRelayReview(id: string, receiptId: string, runId: string): TaskItem | undefined {
@@ -1260,7 +1261,7 @@ export class OfficeRepo {
     return Number(r.changes) ? this.getTask(id) : undefined;
   }
 
-  reviewCommission(id: string, receiptId: string, decision: 'accept' | 'revise', note?: string): TaskItem | undefined {
+  reviewCommission(id: string, receiptId: string, decision: 'accept' | 'revise', note?: string, pins: ImageReviewPin[] = []): TaskItem | undefined {
     return this.transaction(() => {
       const cleanNote = note?.trim() || null;
       const result = this.db.prepare(
@@ -1271,8 +1272,8 @@ export class OfficeRepo {
       ).run(decision === 'accept' ? 'done' : 'todo', decision === 'revise' ? cleanNote : null,
         new Date().toISOString(), id, receiptId);
       if (!Number(result.changes)) return undefined;
-      this.db.prepare(`UPDATE commission_deliveries SET decision = ?, review_note = ?
-       WHERE task_id = ? AND receipt_id = ?`).run(decision, cleanNote, id, receiptId);
+      this.db.prepare(`UPDATE commission_deliveries SET decision = ?, review_note = ?, pins_json = ?
+       WHERE task_id = ? AND receipt_id = ?`).run(decision, cleanNote, JSON.stringify(pins), id, receiptId);
       return this.getTask(id);
     });
   }

@@ -89,12 +89,15 @@ process.stdin.on('end', () => { if (s.includes('补上时间')) process.stdout.w
       const {task: v1} = await (await post(target+'/deliveries',{imageIds:[first.id], evidence:'初版'})).json() as {task:TaskItem};
       expect(v1.status).toBe('review');
       expect((await post(target+'/deliveries',{imageIds:[next.id], evidence:'不覆盖'})).status).toBe(409);
-      await post(target+'/review',{receiptId:v1.receipt_message_id, decision:'revise', note:'只改标题'});
+      const pin={imageId:first.id,x:.25,y:.17,note:'只改标题'};
+      expect((await post(target+'/review',{receiptId:v1.receipt_message_id, decision:'revise',pins:[{...pin,imageId:ref.id}]})).status).toBe(400);
+      expect((await post(target+'/review',{receiptId:v1.receipt_message_id, decision:'revise',pins:[{...pin,y:1.1}]})).status).toBe(400);
+      expect((await post(target+'/review',{receiptId:v1.receipt_message_id, decision:'revise',pins:[pin]})).status).toBe(200);
       expect((await post(target+'/deliveries',{imageIds:[next.id], evidence:'仅更新标题'})).status).toBe(201);
       const snapshot = await (await fetch(base+target+'/deliveries')).json();
       expect(snapshot).toMatchObject({references:[{id:ref.id}],deliveries:[
-        {origin:'manual',images:[{id:next.id}],requested_changes:'只改标题'},
-        {origin:'manual',images:[{id:first.id}],decision:'revise'},
+        {origin:'manual',images:[{id:next.id}],requested_changes:'按图上批注修改；保留其他部分。'},
+        {origin:'manual',images:[{id:first.id}],decision:'revise',pins:[pin]},
       ]});
     } finally { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); }
   });

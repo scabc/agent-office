@@ -29,6 +29,7 @@ import type {
   RoomStatus,
   SystemInfo,
   CommissionDelivery,
+  ImageReviewPin,
   TaskItem,
   TaskPriority,
   TaskStatus,
@@ -271,7 +272,7 @@ export const api = {
     request<{ task: TaskItem }>(`/api/tasks/${encodeURIComponent(id)}/deliveries`, { method: 'POST', body: JSON.stringify(body) }),
   runRelayReview: (id: string, receiptId: string) =>
     request<{ task: TaskItem }>(`/api/tasks/${encodeURIComponent(id)}/relay-review`, { method: 'POST', body: JSON.stringify({receiptId}) }),
-  reviewTask: (id: string, body: { receiptId: string; decision: 'accept' | 'revise'; note?: string }) =>
+  reviewTask: (id: string, body: { receiptId: string; decision: 'accept' | 'revise'; note?: string; pins?: ImageReviewPin[] }) =>
     request<{ task: TaskItem }>(`/api/tasks/${id}/review`, { method: 'POST', body: JSON.stringify(body) }),
   answerCommission: (id: string, body: { receiptId: string; answer: string }) =>
     request<{ task: TaskItem }>(`/api/tasks/${encodeURIComponent(id)}/answer`, { method: 'POST', body: JSON.stringify(body) }),

@@ -30,3 +30,7 @@ The desk suggests acceptance text locally from explicit constraints, formats, an
 ### Independent review (two-step preview)
 
 Optionally choose a second agent before dispatch. Once production submits a version, open the delivery tray and choose **送交复核** to send the original criteria, reference images and that version to the reviewer. An independent review receipt is required before human acceptance; an agent recommendation is not human sign-off. An offline reviewer, duplicate request, or interrupted run does not replace production and never automatically re-runs it. Choose **只重试复核** after a blocked run. Image review is limited to compatible API adapters; review only a real image-capable model. The review runner does not execute proposed Office actions. Local CLI permissions remain those configured by the user; choose a suitable restricted reviewer.
+
+### Position-specific image feedback
+
+Open a current image delivery, enable **在图上批注**, then click the image (keyboard activation adds a center point). Add text to each pin and return the version. Points are stored as normalized image coordinates, bound to the submitted attachment and receipt. The old version retains its pins in comparison; they are not mapped onto a new crop or image. The next production run receives image names, positions and feedback in its brief; this does not imply layer recognition or an automatic localized edit.

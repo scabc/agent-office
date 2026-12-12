@@ -203,6 +203,7 @@ export function initSchemaAndSeed(db: DatabaseSync, secrets?: SecretsStore): voi
     WHERE acceptance IS NOT NULL AND receipt_message_id IS NOT NULL AND deliverable_summary IS NOT NULL
       AND waiting_for IS NULL AND (status IN ('review', 'done') OR revision_feedback IS NOT NULL);`);
   ensureColumn(db, 'commission_deliveries', 'images_json', 'TEXT');
+  ensureColumn(db, 'commission_deliveries', 'pins_json', 'TEXT');
   ensureColumn(db, 'commission_deliveries', 'origin', "TEXT NOT NULL DEFAULT 'agent'");
   db.exec(`CREATE TABLE IF NOT EXISTS commission_references (
     task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,

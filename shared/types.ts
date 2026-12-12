@@ -215,7 +215,10 @@ export interface MessageMetadata {
 }
 
 export type TaskStatus = 'todo' | 'in_progress' | 'review' | 'done';
+export interface ImageReviewPin { imageId: string; x: number; y: number; note: string }
+
 export interface CommissionDelivery {
+  pins?: ImageReviewPin[];
   images?: AttachmentRef[];
   origin?: "agent" | "manual";
   receipt_id: string;
