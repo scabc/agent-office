@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { ArrowRightIcon as ArrowRight, RoomIcon as FolderOpen, TaskBoardIcon as Inbox, EditIcon as SquarePen } from './icons';
+import { suggestAcceptance } from '@shared/quickCommission';
+import { CommissionQuestion } from './CommissionQuestion';
 import { api } from '../api/client';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { uploadCommissionImages } from './CommissionImages';
@@ -19,7 +21,12 @@ export function WorkingDesk() {
   const [requiresImages, setRequiresImages] = useState(false);
   const [referenceFiles, setReferences] = useState<File[]>([]);
   const [brief, setBrief] = useState('');
-  const [acceptance, setAcceptance] = useState('');
+  const [acceptance, setAcceptance] = useState<string | null>(null);
+  const [detailed, setDetailed] = useState(false);
+  const [question, setQuestion] = useState<import('@shared/types').TaskItem | null>(null);
+  const extracted = suggestAcceptance(brief);
+  const criterion = (acceptance ?? extracted).trim();
+  const missingCriterion = Boolean(brief.trim() && !criterion);
   const [owner, setOwner] = useState('');
   const [busy, setBusy] = useState<'draft' | 'dispatch' | null>(null);
   const sending = useRef(false);
@@ -29,7 +36,7 @@ export function WorkingDesk() {
   const [reviewId, setReviewId] = useState<string | null>(null);
   const reviewTask = tasks.find((t) => t.id === reviewId);
   useEffect(() => {
-    if (source) { setBrief(source.text.slice(0, 12000)); setAcceptance(''); setOwner(source.agentId ?? ''); }
+    if (source) { setBrief(source.text.slice(0, 12000)); setAcceptance(null); setOwner(source.agentId ?? ''); }
   }, [source]);
   const pending = approvals.filter((a) => a.status === 'pending');
   const queue = tasks.filter((t) => t.status === 'review' || t.waiting_for || t.last_error);
@@ -54,16 +61,16 @@ export function WorkingDesk() {
     if (sending.current) return;
     const intent = (e.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'dispatch' ? 'dispatch' : 'draft';
     const text = brief.trim();
-    if (!text || !acceptance.trim() || (intent === 'dispatch' && dispatchBlock)) return;
+    if (!text || !criterion || (intent === 'dispatch' && dispatchBlock)) return;
     sending.current = true; setBusy(intent); setFormError('');
     try {
       const refs = await uploadCommissionImages(referenceFiles);
       const { task } = await api.createTask({
         room_id: roomId, source_message_id: source?.id, title: text.split('\n')[0].slice(0, 90), description: text,
-        acceptance: acceptance.trim(), assignee_agent_id: assignee?.id ?? null,
+        acceptance: criterion, assignee_agent_id: assignee?.id ?? null,
         referenceImageIds: refs.map(r => r.id), requiresImages,
       });
-      setBrief(''); setAcceptance(''); setReferences([]); setRequiresImages(false);
+      setBrief(''); setAcceptance(null); setReferences([]); setRequiresImages(false);
       if (fileInput.current) fileInput.current.value = '';
       setSource(null);
       if (intent === 'draft') {
@@ -98,9 +105,12 @@ export function WorkingDesk() {
           {pending.length + queue.length === 0 && <div className="wd-empty"><FolderOpen size={32}/><strong>桌上很清静</strong><p>有结果或问题要你决定时，会出现在这里。</p></div>}
           {pending.map((a) => <button className="wd-entry" key={a.id} onClick={() => openApprovalInGovernance(a.id)}>
             <span><small>等待审批</small><strong>{a.title}</strong></span><ArrowRight size={17}/></button>)}
-          {queue.map((t) => <button className="wd-entry" key={t.id} onClick={() => t.status === 'review' && t.acceptance && t.receipt_message_id ? setReviewId(t.id) : openTaskInBoard(t.id)}>
+          {queue.map((t) => <div key={t.id}><button className="wd-entry" onClick={() => t.waiting_for && t.clarification_options ? setQuestion(question?.id === t.id ? null : t) : t.status === 'review' && t.acceptance && t.receipt_message_id ? setReviewId(t.id) : openTaskInBoard(t.id)}>
             <span><small>{t.status === 'review' ? t.receipt_message_id ? '可验收' : '旧任务 · 待审查' : t.waiting_for ? '等补充' : '运行有问题'}</small><strong>{t.title}</strong>
-            {t.status !== 'review' && <p>{t.waiting_for || t.last_error}</p>}</span><ArrowRight size={17}/></button>)}
+            {t.status !== 'review' && <p>{t.waiting_for || t.last_error}</p>}</span><ArrowRight size={17}/></button>
+            {question?.id === t.id && <CommissionQuestion task={question} close={() => setQuestion(null)} open={() => openTaskInBoard(t.id)}/>}
+          </div>)}
+          {question && !queue.some(t => t.id === question.id) && <CommissionQuestion task={question} close={() => setQuestion(null)} open={() => openTaskInBoard(question.id)}/>}
           {activeRuns.length > 0 && <details className="wd-runs">
             <summary>执行中 · {activeRuns.length} 项</summary>
             {activeRuns.map(t => <button className="wd-entry" type="button" key={t.id} onClick={() => openTaskInBoard(t.id)}>
@@ -125,20 +135,23 @@ export function WorkingDesk() {
             </button>
           </div>}
           {formError && <p className="wd-form-error" role="alert">{formError}</p>}
-          <label>要做什么？<textarea required value={brief} maxLength={12000} onChange={(e) => setBrief(e.target.value)} placeholder="例如：确认手机端能收到电脑发来的回复"/></label>
-          <label>怎样才算交付？<textarea required value={acceptance} maxLength={2000} onChange={(e) => setAcceptance(e.target.value)} placeholder="例如：保留手机端收到回复的时间和可查证记录"/></label>
+          <label>要做什么？<textarea required value={brief} maxLength={12000} onChange={(e) => setBrief(e.target.value)} placeholder="例如：统一这三张封面的字阶，只改标题，不动图形，导出三张 PNG"/></label>
+          {detailed || missingCriterion ? <label>怎样才算交付？<textarea required value={acceptance ?? extracted} maxLength={2000}
+            onChange={(e) => setAcceptance(e.target.value)} placeholder="只需要一句，例如：交三张 PNG，图形保留"/></label>
+            : criterion && <div className="wd-criteria"><small>从原话提取的验收条件</small><p>{criterion}</p></div>}
+          <button className="wd-link" type="button" onClick={() => setDetailed(x => !x)}>{detailed ? '收起详细条件' : '编辑验收条件'}</button>
           <label>参考图（可选）<input ref={fileInput} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple
             disabled={Boolean(busy)} onChange={(e) => setReferences(Array.from(e.target.files ?? []))}/></label>
           <p className="wd-note">图片会随任务存档；支持图片输入的模型可直接读取。</p>
           <label className="wd-image-mode"><input type="checkbox" checked={requiresImages} onChange={(e) => setRequiresImages(e.target.checked)} />
             交付必须有图片</label>
           {requiresImages && <p className="wd-note">本地 CLI 可自动交图；也可在验收台手动提交。</p>}
-          <label>负责人<select value={owner} onChange={(e) => setOwner(e.target.value)}><option value="">稍后指派</option>{eligible.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
+          <label>负责人<select value={owner} onChange={(e) => setOwner(e.target.value)}><option value="">稍后指派</option>{eligible.map((a) => <option key={a.id} value={a.id}>{a.name}{a.adapter_type === 'local_cli' ? ' · 可自动交图' : ['anthropic','gemini','openai_compat'].includes(a.adapter_type) ? ' · 可传参考图（看模型）' : ''}</option>)}</select></label>
           <div className="wd-dispatch-actions">
-            <button className="wd-draft" type="submit" value="draft" disabled={Boolean(busy) || !brief.trim() || !acceptance.trim()}>
+            <button className="wd-draft" type="submit" value="draft" disabled={Boolean(busy) || !brief.trim() || !criterion}>
               {busy === 'draft' ? '保存中…' : '只存草稿'}
             </button>
-            <button className="wd-primary" type="submit" value="dispatch" disabled={Boolean(busy) || Boolean(dispatchBlock) || !brief.trim() || !acceptance.trim()}>
+            <button className="wd-primary" type="submit" value="dispatch" disabled={Boolean(busy) || Boolean(dispatchBlock) || !brief.trim() || !criterion}>
               {busy === 'dispatch' ? '派单中…' : assignee ? `派给 ${assignee.name}` : '直接派单'} <ArrowRight size={17}/>
             </button>
           </div>

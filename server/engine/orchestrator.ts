@@ -1071,6 +1071,7 @@ export class Orchestrator {
             }
             updated = this.repo.finishCommissionRun(task.id, runId, {
               receiptId: lastOk.messageId, summary: evidence || undefined, images,
+              options: !lastOk.waitingApproval && receipt?.kind === 'wait' ? receipt.options : undefined,
               wait: evidence ? undefined : reason || '已回复，尚无明确交付证据',
             });
           } else if (lastOk && !failedTurn) {

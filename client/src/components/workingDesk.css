@@ -24,3 +24,7 @@
 .wd-receipt{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 12px;border:1px solid #c3d4c3;background:#eaf1e7;border-radius:6px;font-size:12px;color:#314536}
 .wd-receipt strong,.wd-receipt p{display:block;overflow-wrap:anywhere}.wd-receipt .wd-link{white-space:nowrap}
 .wd-form-error{margin:8px 0;color:#8d3925;font-size:12px}.wd-runs{padding:12px 21px;font-size:12px;border-top:1px solid #d6ddd1}.wd-runs summary{cursor:pointer}
+.wd-criteria,.wd-question{border:1px solid #c3d4c3;background:#edf3e9;border-radius:5px;padding:11px 13px;overflow-wrap:anywhere;font-size:13px}
+.wd-criteria{margin:10px 0 5px}.wd-criteria small{color:#4f6654}.wd-criteria p{margin-top:4px}
+.wd-question{margin:0 12px 10px}.wd-q-options{display:flex;flex-wrap:wrap;gap:7px;margin:8px 0}.wd-question label,.wd-question textarea{display:block;width:100%}
+.wd-question textarea{margin:4px 0 8px;min-height:41px;border:1px solid #b9c8ba;border-radius:4px;padding:7px;background:white}

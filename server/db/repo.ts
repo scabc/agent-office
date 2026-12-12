@@ -1170,7 +1170,7 @@ export class OfficeRepo {
       const res = this.db
         .prepare(
           `UPDATE tasks
-           SET active_run_id = ?, status = 'in_progress', last_error = NULL, waiting_for = NULL, updated_at = ?
+           SET active_run_id = ?, status = 'in_progress', last_error = NULL, waiting_for = NULL, clarification_options = NULL, updated_at = ?
            WHERE id = ? AND active_run_id IS NULL`,
         )
         .run(runId, now, taskId);
@@ -1186,7 +1186,7 @@ export class OfficeRepo {
     const room = this.getRoom(current.room_id);
     if (!target || target.status === 'offline' || !room || (room.type === 'meeting' && !room.member_agent_ids?.includes(to))) return undefined;
     const result = this.db.prepare(
-      `UPDATE tasks SET assignee_agent_id = ?, department_id = ?, handoff_note = ?, waiting_for = NULL,
+      `UPDATE tasks SET assignee_agent_id = ?, department_id = ?, handoff_note = ?, waiting_for = NULL, clarification_options = NULL,
        last_error = NULL, updated_at = ? WHERE id = ? AND status = 'todo' AND active_run_id IS NULL AND assignee_agent_id = ?`,
     ).run(to, target.department_id, note.trim(), new Date().toISOString(), id, from);
     return Number(result.changes) ? this.getTask(id) : undefined;
@@ -1216,9 +1216,21 @@ export class OfficeRepo {
         VALUES (?, ?, ?, ?, ?, ?, 'manual')`)
         .run(receipt, id, evidence, prior.revision_feedback ?? null, now, JSON.stringify(images));
       this.db.prepare(`UPDATE tasks SET status = 'review', receipt_message_id = ?, deliverable_summary = ?,
-        waiting_for = NULL, last_error = NULL, updated_at = ? WHERE id = ?`).run(receipt, evidence, now, id);
+        waiting_for = NULL, clarification_options = NULL, last_error = NULL, updated_at = ? WHERE id = ?`).run(receipt, evidence, now, id);
       return this.getTask(id);
     });
+  }
+
+  answerCommission(id: string, receiptId: string, answer: string): TaskItem | undefined {
+    const task = this.getTask(id);
+    if (!task?.waiting_for || !task.clarification_options) return undefined;
+    const reply = [task.clarification_reply, 'Agent 问：' + task.waiting_for + '\n用户答：' + answer]
+      .filter(Boolean).join('\n\n').slice(-6000);
+    const result = this.db.prepare(`UPDATE tasks SET waiting_for = NULL, clarification_options = NULL,
+      clarification_reply = ?, updated_at = ? WHERE id = ? AND status = 'todo' AND active_run_id IS NULL
+      AND receipt_message_id = ? AND clarification_options IS NOT NULL`)
+      .run(reply, new Date().toISOString(), id, receiptId);
+    return Number(result.changes) ? this.getTask(id) : undefined;
   }
 
   listCommissionDeliveries(id: string): CommissionDelivery[] {
@@ -1244,17 +1256,17 @@ export class OfficeRepo {
     });
   }
 
-  finishCommissionRun(id: string, runId: string, outcome: { receiptId: string | null; summary?: string; wait?: string; images?: AttachmentRef[] }): TaskItem | undefined {
+  finishCommissionRun(id: string, runId: string, outcome: { receiptId: string | null; summary?: string; wait?: string; options?: string[]; images?: AttachmentRef[] }): TaskItem | undefined {
     return this.transaction(() => {
       const prior = this.getTask(id);
       const delivered = Boolean(outcome.summary && outcome.receiptId);
       const now = new Date().toISOString();
       const result = this.db.prepare(
         `UPDATE tasks SET active_run_id = NULL, status = ?, deliverable_summary = ?,
-         receipt_message_id = ?, waiting_for = ?, updated_at = ?
+         receipt_message_id = ?, waiting_for = ?, clarification_options = ?, updated_at = ?
          WHERE id = ? AND active_run_id = ?`,
       ).run(delivered ? 'review' : 'todo', delivered ? outcome.summary! : prior?.deliverable_summary ?? null,
-        outcome.receiptId, outcome.wait ?? null, now, id, runId);
+        outcome.receiptId, outcome.wait ?? null, outcome.options ? JSON.stringify(outcome.options) : null, now, id, runId);
       if (!Number(result.changes)) return undefined;
       if (delivered) {
         this.db.prepare(`INSERT INTO commission_deliveries

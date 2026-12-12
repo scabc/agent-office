@@ -243,6 +243,8 @@ export interface TaskItem {
   requires_images?: number;
   receipt_message_id?: string | null;
   waiting_for?: string | null;
+  clarification_options?: string | null;
+  clarification_reply?: string | null;
   handoff_note?: string | null;
   revision_feedback?: string | null;
   active_run_id?: string | null;

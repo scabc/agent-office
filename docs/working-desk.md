@@ -22,3 +22,7 @@ OFFICE_RECEIPT: {"kind":"deliver","evidence":"Updated the title.","files":["cove
 ```
 
 Agent Office validates the files and copies them to its local attachment store before the version becomes reviewable, then removes the temporary directory on normal settlement. If the files are missing, invalid, or the CLI cannot write to the folder, the task remains out of the review queue. Use the manual import route when the chosen tool cannot write there; do not expand sandbox permissions to fix it. This is an intake boundary for the app, not a sandbox for an already-authorized CLI. The exact CLI and its sandbox configuration still matter.
+
+### One-line commissions
+
+The desk suggests acceptance text locally from explicit constraints, formats, and quantities already present in the brief. You can adjust it; if nothing concrete is found it asks you to write the condition. No extra model request is made. A commissioned agent can ask a material question by returning a wait receipt with `question:true`, and optional `options` (2–3 short answers). Answer from the desk to save the reply on the existing task and run the same assignee again. This starts a new turn on that commission, not a suspended process resume. Answering does not alter approvals.

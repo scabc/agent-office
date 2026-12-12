@@ -1,6 +1,6 @@
 export type CommissionReceipt =
   | { kind: 'deliver'; evidence: string; files: string[] }
-  | { kind: 'wait'; reason: string };
+  | { kind: 'wait'; reason: string; question?: boolean; options?: string[] };
 
 export function parseCommissionReceipt(text: string): CommissionReceipt | null {
   const line = text.trim().split('\n').at(-1)?.trim();
@@ -14,7 +14,10 @@ export function parseCommissionReceipt(text: string): CommissionReceipt | null {
       return { kind: 'deliver', evidence: value.evidence.trim().slice(0, 16_000), files: value.files ?? [] };
     }
     if (value.kind === 'wait' && typeof value.reason === 'string' && value.reason.trim()) {
-      return { kind: 'wait', reason: value.reason.trim().slice(0, 2000) };
+      const options = Array.isArray(value.options) ? [...new Set<string>(value.options
+        .filter((x: unknown): x is string => typeof x === 'string')
+        .map((x: string) => x.trim().slice(0, 150)).filter(Boolean))].slice(0, 3) : [];
+      return { kind: 'wait', reason: value.reason.trim().slice(0, 2000), ...(options.length >= 2 || value.question === true ? { question: true, options } : {}) };
     }
   } catch { /* Invalid provider output is a reply, not a receipt. */ }
   return null;

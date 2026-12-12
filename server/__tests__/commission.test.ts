@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createAppServer } from '../index.ts';
 import { parseCommissionReceipt } from '../engine/commissionReceipt.ts';
+import { suggestAcceptance } from '../../shared/quickCommission.ts';
 import type { TaskItem } from '../../shared/types.ts';
 
 describe('Working Desk commissions', () => {
@@ -96,5 +97,38 @@ process.stdin.on('end', () => { if (s.includes('补上时间')) process.stdout.w
         {origin:'manual',images:[{id:first.id}],decision:'revise'},
       ]});
     } finally { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+  it('extracts concrete acceptance language without inventing a requirement', () => {
+    expect(suggestAcceptance('重排标题，只改字阶，不动图形，导出三张 PNG'))
+      .toBe('只改字阶；不动图形；导出三张 PNG');
+    expect(suggestAcceptance('做得更好看')).toBe('');
+  });
+  it('keeps an agent question and one answer on the original task', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ao-commission-ask-'));
+    const app = await createAppServer({ dataDir: dir, port: 0 });
+    try {
+      const fixture = path.join(dir, 'ask.mjs');
+      fs.writeFileSync(fixture,`let s='';process.stdin.on('data',d=>s+=d);process.stdin.on('end',()=>{
+       console.log('OFFICE_RECEIPT: '+JSON.stringify(s.includes('采用替代字体')
+       ? {kind:'deliver',evidence:'按确认内容使用替代字体'}
+       : {kind:'wait',question:true,reason:'要用替代字体吗？',options:['替代字体','等原字体']}));
+      });`);
+      const a=app.repo.createAgent({name:'提问测试',department_id:'dept-design',color:'#335544',
+        adapter_type:'local_cli',config:{cliPreset:'custom',cliCommand:process.execPath,cliArgs:[fixture]}});
+      const url=`http://127.0.0.1:${app.port}/api/tasks`;
+      const post=(p:string,b?:unknown)=>fetch(url+p,{method:'POST',headers:{'content-type':'application/json'},body:b===undefined?undefined:JSON.stringify(b)});
+      const {task}=await (await post('',{title:'排版',acceptance:'交可核对的说明',assignee_agent_id:a.id})).json() as {task:TaskItem};
+      const p='/'+task.id;
+      expect((await post(p+'/dispatch')).status).toBe(202);
+      await expect.poll(()=>app.repo.getTask(task.id)?.waiting_for).toBe('要用替代字体吗？');
+      expect((await post(p+'/dispatch')).status).toBe(409);
+      const pending=app.repo.getTask(task.id)!;
+      expect((await post(p+'/answer',{receiptId:'old',answer:'采用替代字体'})).status).toBe(409);
+      expect((await post(p+'/answer',{receiptId:pending.receipt_message_id,answer:'采用替代字体'})).status).toBe(200);
+      expect((await post(p+'/answer',{receiptId:pending.receipt_message_id,answer:'再写一次'})).status).toBe(409);
+      expect((await post(p+'/dispatch')).status).toBe(202);
+      await expect.poll(()=>app.repo.getTask(task.id)?.status).toBe('review');
+      expect(app.repo.getTask(task.id)).toMatchObject({clarification_reply:expect.stringContaining('采用替代字体'), deliverable_summary:'按确认内容使用替代字体'});
+    } finally {await app.close();fs.rmSync(dir,{recursive:true,force:true});}
   });
 });

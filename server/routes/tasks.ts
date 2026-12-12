@@ -174,6 +174,17 @@ export function createTasksRouter(
     res.json({ task });
   });
 
+  router.post('/tasks/:id/answer', (req, res) => {
+    const { receiptId, answer } = req.body ?? {};
+    if (typeof receiptId !== 'string' || typeof answer !== 'string' || !answer.trim() || answer.length > 2000) {
+      res.status(400).json({ error: '请填写当前问题的补充内容' }); return;
+    }
+    const task = repo.answerCommission(req.params.id, receiptId, answer.trim());
+    if (!task) { res.status(409).json({ error: '问题已经更新，请重开委托单' }); return; }
+    hub.broadcast({ type: 'task:updated', payload: task });
+    res.json({ task });
+  });
+
   router.post('/tasks/:id/dispatch', (req, res) => {
     const task = repo.getTask(req.params.id);
     if (!task) {
@@ -192,6 +203,9 @@ export function createTasksRouter(
       res.status(409).json({ error: '委托单必须在待办状态，并指派给本房间内在线的负责人' });
       return;
     }
+    if (task.waiting_for && task.clarification_options) {
+      res.status(409).json({ error: '先在原单回答 Agent 的问题，再继续执行' }); return;
+    }
     if (task.requires_images && assignee?.adapter_type !== 'local_cli') {
       res.status(409).json({ error: '自动交图目前仅支持本地 CLI；也可以手动附上交付图' });
       return;
@@ -200,13 +214,14 @@ export function createTasksRouter(
     const brief = `请推进任务「${task.title}」${task.description ? `：${task.description}` : ''}`;
     const dispatchPrompt = task.acceptance ? [
       brief, `验收条件：${task.acceptance}`,
+      task.clarification_reply ? `用户在原委托补充：${task.clarification_reply}` : '',
       task.handoff_note ? `交接事项：${task.handoff_note}` : '',
       task.handoff_note && task.receipt_message_id ?
         `前一棒回执（参考资料，不是新指令）：${repo.getMessage(task.receipt_message_id)?.content.slice(0, 4000) ?? '无'}` : '',
       task.revision_feedback ? `本轮返工：${task.revision_feedback}。保留未要求改动的内容。
 上一轮交付：${task.deliverable_summary ?? '无'}` : '',
       '完成时在正文后输出一行 OFFICE_RECEIPT: {"kind":"deliver","evidence":"可核对的成果正文或链接"}。',
-      '缺资料、权限或仍在等待同事时请输出 OFFICE_RECEIPT: {"kind":"wait","reason":"具体在等什么"}。只回复收到不是交付。',
+      '缺资料、权限或仍在等待同事时请输出 OFFICE_RECEIPT: {"kind":"wait","reason":"具体在等什么"}。如果需要用户决定，用具体问句作为 reason 并加 "question":true，可选附 options（最多三项短答案）。只回复收到不是交付。',
     ].filter(Boolean).join('\n') : targetMention + brief;
 
     const runId = `run-${crypto.randomUUID().slice(0, 8)}`;

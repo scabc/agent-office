@@ -270,6 +270,8 @@ export const api = {
     request<{ task: TaskItem }>(`/api/tasks/${encodeURIComponent(id)}/deliveries`, { method: 'POST', body: JSON.stringify(body) }),
   reviewTask: (id: string, body: { receiptId: string; decision: 'accept' | 'revise'; note?: string }) =>
     request<{ task: TaskItem }>(`/api/tasks/${id}/review`, { method: 'POST', body: JSON.stringify(body) }),
+  answerCommission: (id: string, body: { receiptId: string; answer: string }) =>
+    request<{ task: TaskItem }>(`/api/tasks/${encodeURIComponent(id)}/answer`, { method: 'POST', body: JSON.stringify(body) }),
   dispatchTask: (id: string) =>
     request<{ ok: boolean; task: TaskItem; message: Message }>(`/api/tasks/${id}/dispatch`, {
       method: 'POST',
