@@ -18,3 +18,9 @@
 @media(max-width:780px){.wd-grid{grid-template-columns:1fr}.wd-intro{align-items:start;flex-direction:column}.wd-kicker{letter-spacing:.04em}.wd-head{align-items:start}}
 
 .wd-form label.wd-image-mode{display:flex;align-items:center;gap:8px}
+.wd-dispatch-actions{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px}
+.wd-draft{min-height:42px;padding:0 12px;border:1px solid #b9c8ba;border-radius:5px;color:#2c4936;font-size:13px;font-weight:650}
+.wd-draft:not(:disabled){cursor:pointer}.wd-draft:not(:disabled):hover{background:#ebf1e8}.wd-draft:disabled{color:#6c776e}
+.wd-receipt{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 12px;border:1px solid #c3d4c3;background:#eaf1e7;border-radius:6px;font-size:12px;color:#314536}
+.wd-receipt strong,.wd-receipt p{display:block;overflow-wrap:anywhere}.wd-receipt .wd-link{white-space:nowrap}
+.wd-form-error{margin:8px 0;color:#8d3925;font-size:12px}.wd-runs{padding:12px 21px;font-size:12px;border-top:1px solid #d6ddd1}.wd-runs summary{cursor:pointer}

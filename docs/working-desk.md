@@ -2,7 +2,7 @@
 
 The office still exists. The new entry point is the desk: a small inbox for decisions, deliveries and blocked work, plus a commission form. A commission is a normal task with an acceptance condition, not another copy of a conversation.
 
-1. Create a commission with an owner and a verifiable outcome. It stays idle until dispatched.
+1. From Working Desk, choose an eligible owner and dispatch directly, or save a draft without running it. If dispatch fails after creation, the desk keeps the existing task link instead of creating a second task.
 2. Dispatch targets one eligible agent by ID. Commission runs do not auto-relay text mentions; normal rooms still support chat collaboration.
 3. A reply, failure or pending approval cannot by itself enter review. A delivery receipt provides text or a link for a human to check; it is not independent proof that a link or claim is valid.
 4. Blocked tasks can be handed to another eligible agent by the user, preserving the original brief and reference to the previous agent's reply. Handing off never runs the next agent automatically.
