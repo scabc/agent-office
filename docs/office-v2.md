@@ -21,3 +21,5 @@ npm run v2:demo
 ## 开发和验证
 
 `npm run test:v2` 检查同一任务只运行一次、V1/V2 换版不漂移、返工、同项目边界及恢复时不自动重跑。浏览器验证可从上面路径复现。实现没有复制外部代码：连接状态借鉴 [CC Switch](https://github.com/farion1231/cc-switch)，桌面工作面参考 [AionUi](https://github.com/iOfficeAI/AionUi)，小内核设计参考 [Pi](https://github.com/earendil-works/pi)。
+
+连接页区分检测到、登录、完成首个真实任务。CLI 失败只显示固定分类，不展示底层日志、令牌或估算额度；检查后可手动重试。Claude Code 保持只探测，没有从订阅自动切到 API。

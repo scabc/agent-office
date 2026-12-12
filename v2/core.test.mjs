@@ -36,3 +36,14 @@ test('demo reports no real inference and retains selected attachment names',asyn
  assert.match(result[0].bytes.toString(),/选定版-01/);
  await assert.rejects(runners.run({runner:'claude'}),/未开放/);
 });
+
+test('CLI diagnostics do not expose raw output or confuse API key auth with subscription',async()=>{
+ const {classifyCodexFailure,codexAuth}=await import('./connection-diagnostics.mjs');
+ const secret='secret string in stderr';
+ const x=classifyCodexFailure('app-server: Read-only file system '+secret);
+ assert.match(x.detail,/本机运行环境/);
+ assert.ok(!JSON.stringify(x).includes(secret));
+ assert.equal(codexAuth('Logged in using an API key',0).ok,false);
+ assert.equal(codexAuth('Logged in using ChatGPT',0).ok,true);
+ assert.equal(codexAuth('Logged in using ChatGPT',1).ok,false);
+});

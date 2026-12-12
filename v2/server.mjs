@@ -27,7 +27,7 @@ const core = createCore(data), runners = createRunners(), listeners = new Map();
 const token = randomBytes(28).toString('hex');
 let viewers = true, demoBusy = false, loopback = '';
 const ui = readFileSync(new URL('./ui.html',import.meta.url),'utf8');
-const optionalAssets = new Map([['/ui.js',['./ui.js','text/javascript']],['/ui.css',['./ui.css','text/css']]]);
+const optionalAssets = new Map([['/connections.js',['./connections.js','text/javascript']],['/ui.js',['./ui.js','text/javascript']],['/ui.css',['./ui.css','text/css']]]);
 function send(res,c,data){res.writeHead(c,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(data));}
 function userError(text, status=400){const e=new Error(text);e.status=status;return e;}
 function attachment(x){

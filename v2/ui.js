@@ -26,7 +26,7 @@ function draw(){
  const p=state.projects.find(p=>p.id===project), tasks=state.tasks.filter(t=>t.projectId===project), vs=[...state.versions].reverse();
  let h='';
  if(page==='connections'){
-  h=hero('03 / CONNECTIONS','连接','先检查已有登录。不读取订阅凭据，也不估算额度。')+'<div class="grid"><div class="stack">'+state.connections.map(c=>'<article class="sheet stack"><div class="row split"><h3>'+e(c.label)+'</h3>'+chip(c.state)+'</div><p>'+e(c.detail)+'</p><div>'+btn('probe','检查连接',c.id)+'</div></article>').join('')+'</div><aside class="sheet stack"><h2>内置成果视图</h2><p>关闭后，原件仍能下载、验收和交接。</p><div>'+btn('viewer',state.viewers?'关闭内置预览':'开启内置预览')+'</div></aside></div>';
+  h=hero('03 / CONNECTIONS','连接','先检查已有登录。不读取订阅凭据，也不估算额度。')+'<div class="grid"><div class="stack">'+state.connections.map(c=>renderConnectionCard(c,e,btn)).join('')+'</div><aside class="sheet stack"><h2>内置成果视图</h2><p>关闭后，原件仍能下载、验收和交接。</p><div>'+btn('viewer',state.viewers?'关闭内置预览':'开启内置预览')+'</div></aside></div>';
  }else if(page==='inbox'){
   const pending=vs.filter(v=>taskBy(v.taskId)?.state==='review'&&!v.decision), blocked=state.tasks.filter(t=>t.state==='blocked');
   h=hero('02 / INBOX','收件箱','只处理要你验收的成果和没跑完的任务。')+'<div class="grid"><section class="stack"><h2 class="group">待验收 '+pending.length+'</h2>'+(pending.map(version).join('')||'<p class="empty">暂时没有待验收的成果。</p>')+'</section><section class="stack"><h2 class="group">需要处理 '+blocked.length+'</h2>'+(blocked.map(task).join('')||'<p class="empty">没有卡住的任务。</p>')+'</section></div>';
