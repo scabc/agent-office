@@ -216,7 +216,7 @@ export async function createAppServer(options?: {
   app.use('/api', createAgentsRouter(repo, hub, orchestrator));
   app.use('/api', createMessagesRouter(orchestrator, repo, uploads));
   app.use('/api', createApprovalsRouter(policyGate));
-  app.use('/api', createTasksRouter(repo, hub, orchestrator));
+  app.use('/api', createTasksRouter(repo, hub, orchestrator, uploads));
   app.use('/api', createMemoriesRouter(repo, hub, brain));
   app.use('/api', createUploadsRouter(uploads));
   app.use('/api', createExtensionsRouter(repo, extensions, orchestrator));

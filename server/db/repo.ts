@@ -25,6 +25,7 @@ import type {
   RoomStatus,
   SenderType,
   CommissionDelivery,
+  AttachmentRef,
   TaskItem,
   TaskPriority,
   TaskStatus,
@@ -1189,11 +1190,40 @@ export class OfficeRepo {
     return Number(result.changes) ? this.getTask(id) : undefined;
   }
 
+  setCommissionReferences(id: string, refs: AttachmentRef[]): void {
+    this.transaction(() => {
+      const stmt = this.db.prepare('INSERT OR IGNORE INTO commission_references VALUES (?, ?)');
+      for (const ref of refs) stmt.run(id, ref.id);
+    });
+  }
+
+  listCommissionReferenceIds(id: string): string[] {
+    return plainRows<{ attachment_id: string }>(this.db.prepare(
+      'SELECT attachment_id FROM commission_references WHERE task_id = ? ORDER BY rowid',
+    ).all(id)).map((r) => r.attachment_id);
+  }
+
+  submitCommissionImages(id: string, images: AttachmentRef[], evidence: string): TaskItem | undefined {
+    return this.transaction(() => {
+      const prior = this.getTask(id);
+      if (!prior?.acceptance || prior.status !== 'todo' || prior.active_run_id) return undefined;
+      const receipt = 'manual-' + crypto.randomUUID();
+      const now = new Date().toISOString();
+      this.db.prepare(`INSERT INTO commission_deliveries
+        (receipt_id, task_id, evidence, requested_changes, created_at, images_json, origin)
+        VALUES (?, ?, ?, ?, ?, ?, 'manual')`)
+        .run(receipt, id, evidence, prior.revision_feedback ?? null, now, JSON.stringify(images));
+      this.db.prepare(`UPDATE tasks SET status = 'review', receipt_message_id = ?, deliverable_summary = ?,
+        waiting_for = NULL, last_error = NULL, updated_at = ? WHERE id = ?`).run(receipt, evidence, now, id);
+      return this.getTask(id);
+    });
+  }
+
   listCommissionDeliveries(id: string): CommissionDelivery[] {
-    return plainRows<CommissionDelivery>(this.db.prepare(
-      `SELECT receipt_id, evidence, requested_changes, decision, review_note, created_at
+    return plainRows<CommissionDelivery & { images_json: string | null }>(this.db.prepare(
+      `SELECT receipt_id, evidence, requested_changes, decision, review_note, created_at, images_json, origin
        FROM commission_deliveries WHERE task_id = ? ORDER BY rowid DESC LIMIT 50`,
-    ).all(id));
+    ).all(id)).map(({ images_json, ...row }) => ({ ...row, images: images_json ? JSON.parse(images_json) : [] }));
   }
 
   reviewCommission(id: string, receiptId: string, decision: 'accept' | 'revise', note?: string): TaskItem | undefined {

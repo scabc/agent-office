@@ -1009,11 +1009,13 @@ export class Orchestrator {
     task: TaskItem,
     runId: string,
     dispatchPrompt: string,
+    attachments?: AttachmentRef[],
   ): { userMessage: Message; processingPromise: Promise<void> } {
     const roomId = task.room_id || 'room-main';
     const { userMessage, outcomePromise } = this.handleUserMessage({
       roomId,
       content: dispatchPrompt,
+      attachments,
       replyToId: task.source_message_id ?? null,
       ...(task.acceptance && task.assignee_agent_id ? { targetAgentId: task.assignee_agent_id } : {}),
     });

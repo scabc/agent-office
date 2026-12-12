@@ -216,6 +216,8 @@ export interface MessageMetadata {
 
 export type TaskStatus = 'todo' | 'in_progress' | 'review' | 'done';
 export interface CommissionDelivery {
+  images?: AttachmentRef[];
+  origin?: "agent" | "manual";
   receipt_id: string;
   evidence: string;
   requested_changes: string | null;

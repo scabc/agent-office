@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { ArrowRightIcon as ArrowRight, RoomIcon as FolderOpen, TaskBoardIcon as Inbox, EditIcon as SquarePen } from './icons';
 import { api } from '../api/client';
 import { useOfficeStore } from '../store/useOfficeStore';
+import { uploadCommissionImages } from './CommissionImages';
 import { DeliveryReview } from './DeliveryReview';
 import './workingDesk.css';
 
@@ -15,6 +16,7 @@ export function WorkingDesk() {
     })));
   const source = useOfficeStore((s) => s.commissionSource);
   const setSource = useOfficeStore((s) => s.openCommissionDraft);
+  const [referenceFiles, setReferences] = useState<File[]>([]);
   const [brief, setBrief] = useState('');
   const [acceptance, setAcceptance] = useState('');
   const [owner, setOwner] = useState('');
@@ -35,11 +37,12 @@ export function WorkingDesk() {
     if (!text || !acceptance.trim()) return;
     setBusy(true);
     try {
+      const refs = await uploadCommissionImages(referenceFiles);
       const { task } = await api.createTask({
         room_id: source?.roomId ?? activeRoomId, source_message_id: source?.id, title: text.split('\n')[0].slice(0, 90), description: text,
-        acceptance: acceptance.trim(), assignee_agent_id: owner || null,
+        acceptance: acceptance.trim(), assignee_agent_id: owner || null, referenceImageIds: refs.map(r => r.id),
       });
-      setBrief(''); setAcceptance('');
+      setBrief(''); setAcceptance(''); setReferences([]);
       setSource(null);
       openTaskInBoard(task.id);
     } catch (err) {
@@ -74,6 +77,9 @@ export function WorkingDesk() {
           {source && <p className="wd-note">来源：已有对话 <button type="button" className="underline" onClick={() => setSource(null)}>解除关联</button></p>}
           <label>要做什么？<textarea required value={brief} maxLength={12000} onChange={(e) => setBrief(e.target.value)} placeholder="例如：确认手机端能收到电脑发来的回复"/></label>
           <label>怎样才算交付？<textarea required value={acceptance} maxLength={2000} onChange={(e) => setAcceptance(e.target.value)} placeholder="例如：保留手机端收到回复的时间和可查证记录"/></label>
+          <label>参考图（可选）<input type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple
+            disabled={busy} onChange={(e) => setReferences(Array.from(e.target.files ?? []))}/></label>
+          <p className="wd-note">图片会随任务存档；支持图片输入的模型可直接读取。</p>
           <label>负责人<select value={owner} onChange={(e) => setOwner(e.target.value)}><option value="">稍后指派</option>{agents.filter((a) => a.status !== 'offline').map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
           <button className="wd-primary" type="submit" disabled={busy || !brief.trim() || !acceptance.trim()}>放到桌上 <ArrowRight size={17}/></button>
           <p className="wd-note">先生成委托单。确认后再派单，不会自动运行。</p>

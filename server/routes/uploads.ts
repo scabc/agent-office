@@ -32,17 +32,20 @@ export function createUploadsRouter(uploads: UploadManager): Router {
       res.status(404).json({ error: '附件不存在' });
       return;
     }
-    const safeName = found.ref.name.replace(/["\r\n]/g, '_');
+    const safeName = found.ref.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const encodedName = encodeURIComponent(found.ref.name).replace(/[!'()*]/g,
+      (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+    const filename = `filename="${safeName}"; filename*=UTF-8''${encodedName}`;
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
     res.setHeader('Cache-Control', 'private, max-age=86400');
     if (found.ref.isImage) {
       res.setHeader('Content-Type', found.ref.mimeType);
-      res.setHeader('Content-Disposition', `inline; filename="${safeName}"`);
+      res.setHeader('Content-Disposition', `inline; ${filename}`);
     } else {
       // Never serve uploaded HTML/SVG/JS with executable MIME types in same origin
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+      res.setHeader('Content-Disposition', `attachment; ${filename}`);
     }
     res.send(found.buffer);
   });

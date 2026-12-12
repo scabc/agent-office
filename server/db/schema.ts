@@ -198,6 +198,13 @@ export function initSchemaAndSeed(db: DatabaseSync, secrets?: SecretsStore): voi
       revision_feedback, updated_at FROM tasks
     WHERE acceptance IS NOT NULL AND receipt_message_id IS NOT NULL AND deliverable_summary IS NOT NULL
       AND waiting_for IS NULL AND (status IN ('review', 'done') OR revision_feedback IS NOT NULL);`);
+  ensureColumn(db, 'commission_deliveries', 'images_json', 'TEXT');
+  ensureColumn(db, 'commission_deliveries', 'origin', "TEXT NOT NULL DEFAULT 'agent'");
+  db.exec(`CREATE TABLE IF NOT EXISTS commission_references (
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    attachment_id TEXT NOT NULL,
+    PRIMARY KEY (task_id, attachment_id)
+  );`);
   ensureColumn(db, 'memories', 'source_room_id', 'TEXT');
   ensureColumn(db, 'memories', 'superseded_by', 'TEXT');
   db.exec('CREATE INDEX IF NOT EXISTS idx_tasks_active_run ON tasks(active_run_id);');

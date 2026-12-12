@@ -239,6 +239,7 @@ export const api = {
   // Tasks
   createTask: (body: {
     acceptance?: string;
+    referenceImageIds?: string[];
     room_id?: string;
     title: string;
     description?: string;
@@ -263,7 +264,9 @@ export const api = {
   handoffTask: (id: string, body: { fromAgent: string; toAgent: string; note: string }) =>
     request<{ task: TaskItem }>(`/api/tasks/${id}/handoff`, { method: 'POST', body: JSON.stringify(body) }),
   listDeliveries: (id: string, signal?: AbortSignal) =>
-    request<{ deliveries: CommissionDelivery[] }>(`/api/tasks/${encodeURIComponent(id)}/deliveries`, { signal }),
+    request<{ deliveries: CommissionDelivery[]; references: AttachmentRef[] }>(`/api/tasks/${encodeURIComponent(id)}/deliveries`, { signal }),
+  submitDeliveryImages: (id: string, body: { imageIds: string[]; evidence: string }) =>
+    request<{ task: TaskItem }>(`/api/tasks/${encodeURIComponent(id)}/deliveries`, { method: 'POST', body: JSON.stringify(body) }),
   reviewTask: (id: string, body: { receiptId: string; decision: 'accept' | 'revise'; note?: string }) =>
     request<{ task: TaskItem }>(`/api/tasks/${id}/review`, { method: 'POST', body: JSON.stringify(body) }),
   dispatchTask: (id: string) =>

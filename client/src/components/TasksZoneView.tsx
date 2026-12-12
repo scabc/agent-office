@@ -677,10 +677,10 @@ export const TasksZoneView: React.FC = () => {
                 </div>
               )}
 
-              {selectedTask.receipt_message_id && <button type="button" className="ao-btn ao-btn-ghost w-full"
+              {selectedTask.receipt_message_id && !selectedTask.receipt_message_id.startsWith('manual-') && <button type="button" className="ao-btn ao-btn-ghost w-full"
                 onClick={() => void jumpToRoomMessage(selectedTask.room_id, selectedTask.receipt_message_id)}>查看 agent 原始回执</button>}
-              {selectedTask.acceptance && selectedTask.deliverable_summary &&
-                <button type="button" className="ao-btn ao-btn-primary w-full" onClick={() => setReviewId(selectedTask.id)}>打开验收台</button>}
+              {selectedTask.acceptance && (selectedTask.deliverable_summary || selectedTask.status === 'todo') &&
+                <button type="button" className="ao-btn ao-btn-primary w-full" onClick={() => setReviewId(selectedTask.id)}>{selectedTask.deliverable_summary ? '打开验收台' : '参考图与交付'}</button>}
               {/* Room / Discussion Link */}
               <div className="ao-kpi-tile p-3 space-y-2">
                 <div className="text-[11px] font-medium text-gray-500">关联协作房间</div>

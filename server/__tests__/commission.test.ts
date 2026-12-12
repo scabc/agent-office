@@ -66,4 +66,35 @@ process.stdin.on('end', () => { if (s.includes('补上时间')) process.stdout.w
       ]);
     } finally { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); }
   });
+  it('persists reference and delivery images in separate versions and serves Chinese filenames', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ao-commission-images-'));
+    const app = await createAppServer({ dataDir: dir, port: 0 });
+    try {
+      const base = `http://127.0.0.1:${app.port}/api`;
+      const post = (suffix: string, body: unknown) => fetch(base + suffix, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      });
+      const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aBugAAAAASUVORK5CYII=';
+      const upload = async (name: string) => (await (await post('/uploads', { name, mimeType: 'image/png', base64Data: png })).json() as
+        { attachment: import('../../shared/types.ts').AttachmentRef }).attachment;
+      const [ref, first, next] = await Promise.all(['原图.png','版本一.png','版本二.png'].map(upload));
+      const image = await fetch(base + '/uploads/' + ref.id);
+      expect(image.status).toBe(200);
+      expect(image.headers.get('content-disposition')).toContain("filename*=UTF-8''%E5%8E%9F%E5%9B%BE.png");
+      expect((await post('/tasks', {title:'海报测试', acceptance:'交一张 PNG', referenceImageIds:['att-missing']})).status).toBe(400);
+      const {task} = await (await post('/tasks',{title:'海报测试', acceptance:'交一张 PNG',referenceImageIds:[ref.id]})).json() as {task:TaskItem};
+      expect(app.repo.listCommissionReferenceIds(task.id)).toEqual([ref.id]);
+      const target = '/tasks/' + task.id;
+      const {task: v1} = await (await post(target+'/deliveries',{imageIds:[first.id], evidence:'初版'})).json() as {task:TaskItem};
+      expect(v1.status).toBe('review');
+      expect((await post(target+'/deliveries',{imageIds:[next.id], evidence:'不覆盖'})).status).toBe(409);
+      await post(target+'/review',{receiptId:v1.receipt_message_id, decision:'revise', note:'只改标题'});
+      expect((await post(target+'/deliveries',{imageIds:[next.id], evidence:'仅更新标题'})).status).toBe(201);
+      const snapshot = await (await fetch(base+target+'/deliveries')).json();
+      expect(snapshot).toMatchObject({references:[{id:ref.id}],deliveries:[
+        {origin:'manual',images:[{id:next.id}],requested_changes:'只改标题'},
+        {origin:'manual',images:[{id:first.id}],decision:'revise'},
+      ]});
+    } finally { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+  });
 });

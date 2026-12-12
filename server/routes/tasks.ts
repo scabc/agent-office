@@ -1,9 +1,11 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import type { TaskPriority, TaskStatus } from '../../shared/types.ts';
+import type { AttachmentRef, TaskPriority, TaskStatus } from '../../shared/types.ts';
 import type { OfficeRepo } from '../db/repo.ts';
 import type { OfficeHub } from '../engine/hub.ts';
 import type { Orchestrator } from '../engine/orchestrator.ts';
+
+import type { UploadManager } from '../engine/uploads.ts';
 
 const VALID_STATUSES = new Set<TaskStatus>(['todo', 'in_progress', 'review', 'done']);
 const VALID_PRIORITIES = new Set<TaskPriority>(['low', 'medium', 'high']);
@@ -12,8 +14,20 @@ export function createTasksRouter(
   repo: OfficeRepo,
   hub: OfficeHub,
   orchestrator: Orchestrator,
+  uploads: UploadManager,
 ): Router {
   const router = Router();
+  function imageRefs(ids: unknown): AttachmentRef[] | null {
+    if (!Array.isArray(ids) || ids.length > 4 || new Set(ids).size !== ids.length) return null;
+    const refs: AttachmentRef[] = [];
+    for (const id of ids) {
+      if (typeof id !== 'string') return null;
+      const ref = uploads.getAttachmentRef(id);
+      if (!ref?.isImage) return null;
+      refs.push(ref);
+    }
+    return refs;
+  }
 
   router.get('/tasks', (req, res) => {
     const roomId = typeof req.query.room_id === 'string' ? req.query.room_id : undefined;
@@ -21,7 +35,7 @@ export function createTasksRouter(
   });
 
   router.post('/tasks', (req, res) => {
-    const { room_id, title, description, status, priority, assignee_agent_id, department_id, source_message_id, acceptance } =
+    const { room_id, title, description, status, priority, assignee_agent_id, department_id, source_message_id, acceptance, referenceImageIds } =
       req.body as {
         room_id?: string;
         title?: string;
@@ -32,6 +46,7 @@ export function createTasksRouter(
         department_id?: string | null;
         source_message_id?: string | null;
         acceptance?: string;
+        referenceImageIds?: unknown;
       };
     if (!title || !title.trim()) {
       res.status(400).json({ error: '任务标题不能为空' });
@@ -39,6 +54,11 @@ export function createTasksRouter(
     }
     if (acceptance !== undefined && (typeof acceptance !== 'string' || !acceptance.trim() || acceptance.length > 2000 || status && status !== 'todo')) {
       res.status(400).json({ error: '委托单需要明确验收条件，且从待办开始' });
+      return;
+    }
+    const refs = imageRefs(referenceImageIds ?? []);
+    if (!refs || (refs.length && !acceptance)) {
+      res.status(400).json({ error: '只允许为委托单关联最多四张已上传的图片' });
       return;
     }
     const created = repo.createTask({
@@ -52,6 +72,7 @@ export function createTasksRouter(
       source_message_id: source_message_id ?? null,
       acceptance,
     });
+    if (refs.length) repo.setCommissionReferences(created.id, refs);
     hub.broadcast({ type: 'task:created', payload: created });
     res.status(201).json({ task: created });
   });
@@ -116,7 +137,22 @@ export function createTasksRouter(
       res.status(404).json({ error: '委托单不存在' });
       return;
     }
-    res.json({ deliveries: repo.listCommissionDeliveries(req.params.id) });
+    res.json({
+      deliveries: repo.listCommissionDeliveries(req.params.id),
+      references: repo.listCommissionReferenceIds(req.params.id).map((id) => uploads.getAttachmentRef(id)).filter(Boolean),
+    });
+  });
+
+  router.post('/tasks/:id/deliveries', (req, res) => {
+    const { imageIds, evidence } = req.body ?? {};
+    const refs = imageRefs(imageIds);
+    if (!refs?.length || typeof evidence !== 'string' || !evidence.trim() || evidence.length > 16000) {
+      res.status(400).json({ error: '请提交图片与简短的交付说明' }); return;
+    }
+    const task = repo.submitCommissionImages(req.params.id, refs, evidence.trim());
+    if (!task) { res.status(409).json({ error: '只有未运行的待办委托可以手动提交新版本' }); return; }
+    hub.broadcast({ type: 'task:updated', payload: task });
+    res.status(201).json({ task });
   });
 
   router.post('/tasks/:id/review', (req, res) => {
@@ -172,7 +208,9 @@ export function createTasksRouter(
     }
     hub.broadcast({ type: 'task:updated', payload: claimed });
 
-    const { userMessage } = orchestrator.dispatchTaskRun(claimed, runId, dispatchPrompt);
+    const references = repo.listCommissionReferenceIds(task.id).map((id) => uploads.getAttachmentRef(id))
+      .filter((ref): ref is AttachmentRef => Boolean(ref?.isImage));
+    const { userMessage } = orchestrator.dispatchTaskRun(claimed, runId, dispatchPrompt, references);
     res.status(202).json({ ok: true, task: claimed, runId, message: userMessage });
   });
 
