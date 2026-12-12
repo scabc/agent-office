@@ -9,8 +9,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..');
 const dataDir = mkdtempSync(join(tmpdir(), 'office-v2-studio-preview-'));
 
-const v1Img = readFileSync(join(root, 'v2/assets/tide-bookstore-cover-v1.png'));
-const v2Img = readFileSync(join(root, 'v2/assets/tide-bookstore-cover-v2.png'));
+const v1Img = readFileSync(join(root, 'v2/assets/tide-bookstore-cover-v1.jpg'));
+const v2Img = readFileSync(join(root, 'v2/assets/tide-bookstore-cover-v2.jpg'));
 
 const briefMarkdown = [
   '# 潮汐书店 · 周末开放日策划简报',
@@ -62,8 +62,8 @@ try {
   const posterRun1 = core.start(taskPoster.id);
   const posterV1 = core.finish(posterRun1.id, [
     {
-      name: '潮汐书店秋季主题视觉主海报_初稿竖版_V1.png',
-      mime: 'image/png',
+      name: '潮汐书店秋季主题视觉主海报_初稿竖版_V1.jpg',
+      mime: 'image/jpeg',
       bytes: v1Img,
     },
   ]);
@@ -72,8 +72,8 @@ try {
   const posterRun2 = core.start(taskPoster.id);
   core.finish(posterRun2.id, [
     {
-      name: '潮汐书店秋季主题视觉主海报_最终精修竖版_V2_待设计总监确认.png',
-      mime: 'image/png',
+      name: '潮汐书店秋季主题视觉主海报_最终精修竖版_V2_待设计总监确认.jpg',
+      mime: 'image/jpeg',
       bytes: v2Img,
     },
   ]);

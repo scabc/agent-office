@@ -139,6 +139,15 @@ const LUCIDE_ICONS = {
 const q = s => document.querySelector(s);
 const qa = s => [...document.querySelectorAll(s)];
 const e = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '');
+
+function getCsrfToken() {
+  return document.querySelector('meta[name="ao-token"]')?.getAttribute('content') || window.AO_TOKEN || '';
+}
+
+function isSafeFileUrl(url) {
+  return /^\/api\/file\/[a-f0-9-]{36}$/i.test(String(url || ''));
+}
 
 function iconHtml(name, cls = '') {
   const nodes = LUCIDE_ICONS[name];
@@ -203,7 +212,7 @@ async function api(path, data) {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
-      'x-ao-token': window.AO_TOKEN,
+      'x-ao-token': getCsrfToken(),
     },
     body: JSON.stringify(data),
   });
@@ -222,6 +231,18 @@ const runnerLabel = id => {
   return state.connections.find(c => c.id === id)?.label || id;
 };
 const runnerIsDemo = id => id === 'demo';
+
+function activeFileForVersion(v) {
+  if (!v?.files?.length) return null;
+  let idx = Number(selectedFileByVersion[v.id] ?? 0);
+  if (idx < 0 || idx >= v.files.length) idx = 0;
+  return v.files[idx];
+}
+
+function downloadLinkHtml(fileObj, cls = 'btn') {
+  if (!fileObj || !isSafeFileUrl(fileObj.url)) return '';
+  return '<a class="' + cls + '" href="' + e(fileObj.url) + '?download" download>' + iconHtml('download') + '<span>下载原件</span></a>';
+}
 
 function taskStatusMeta(t) {
   const latestRun = rFor(t);
@@ -339,9 +360,11 @@ function appendInlineMarkdown(parent, text) {
       const m = tok.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
       if (m && /^https?:\/\//i.test(m[2].trim())) {
         const a = document.createElement('a');
-        a.href = m[2].trim();
+        const href = m[2].trim();
+        a.href = href;
         a.target = '_blank';
         a.rel = 'noopener noreferrer';
+        a.title = href;
         a.textContent = m[1];
         parent.append(a);
       } else {
@@ -521,6 +544,7 @@ function hydrateDocuments() {
   for (const el of qa('[data-doc-url]')) {
     const url = el.dataset.docUrl;
     const mime = el.dataset.docMime;
+    if (!isSafeFileUrl(url)) continue;
     const rawMode = rawSourceUrls.has(url);
     const cached = fileCache.get(url);
 
@@ -586,13 +610,13 @@ function renderDeliverableCanvas(v, allowViewer) {
       '<div class="stage-state-card">' +
         '<div class="stage-file-card-top">' +
           '<div class="stage-file-icon-box">' + iconHtml('eyeOff') + '</div>' +
-          '<div>' +
+          '<div class="stage-file-card-meta">' +
             '<div class="stage-file-card-title">已关闭内置成果预览</div>' +
             '<p class="stage-file-card-desc">在「连接」关闭了工作台内预览；原件下载、验收与指定版本接棒仍可正常使用。</p>' +
           '</div>' +
         '</div>' +
         '<div class="attachment-chips">' +
-          v.files.map(f => (
+          v.files.filter(f => isSafeFileUrl(f.url)).map(f => (
             '<a class="btn btn-sm" href="' + e(f.url) + '?download" download>' +
               iconHtml('download') + '<span>' + e(f.name) + '</span>' +
             '</a>'
@@ -606,7 +630,7 @@ function renderDeliverableCanvas(v, allowViewer) {
   let fileIdx = Number(selectedFileByVersion[v.id] ?? 0);
   if (fileIdx < 0 || fileIdx >= v.files.length) fileIdx = 0;
   const f = v.files[fileIdx];
-  if (!/^\/api\/file\/[a-f0-9-]{36}$/i.test(f.url)) return '';
+  if (!isSafeFileUrl(f?.url)) return '';
 
   const tabsHtml = v.files.length > 1
     ? '<div class="file-tabs" role="tablist" aria-label="交付文件列表">' +
@@ -637,7 +661,7 @@ function renderDeliverableCanvas(v, allowViewer) {
           '</div>' +
           '<div class="stage-file-tools">' +
             btn('lightbox', iconHtml('maximize') + '<span>放大查看</span>', '', 'btn btn-ghost btn-sm', 'data-url="' + e(f.url) + '" data-name="' + e(f.name) + '"') +
-            '<a class="btn btn-sm" href="' + e(f.url) + '?download" download>' + iconHtml('download') + '<span>下载原件</span></a>' +
+            downloadLinkHtml(f, 'btn btn-sm') +
           '</div>' +
         '</div>' +
       '</section>'
@@ -657,7 +681,7 @@ function renderDeliverableCanvas(v, allowViewer) {
           '</div>' +
           '<div class="stage-file-tools">' +
             btn('toggleRaw', iconHtml('code') + '<span>' + (rawMode ? '返回排版' : '查看源码') + '</span>', f.url, 'btn btn-ghost btn-sm') +
-            '<a class="btn btn-sm" href="' + e(f.url) + '?download" download>' + iconHtml('download') + '<span>下载原件</span></a>' +
+            downloadLinkHtml(f, 'btn btn-sm') +
           '</div>' +
         '</div>' +
         '<div data-doc-url="' + e(f.url) + '" data-doc-mime="' + e(f.mime) + '">' +
@@ -679,14 +703,14 @@ function renderDeliverableCanvas(v, allowViewer) {
     '<section class="stage-file-card" aria-label="安全文件交付卡片">' +
       '<div class="stage-file-card-top">' +
         '<div class="stage-file-icon-box">' + iconHtml(fileIconName(f)) + '</div>' +
-        '<div style="min-width:0;display:grid;gap:6px;">' +
+        '<div class="stage-file-card-meta">' +
           '<div class="stage-file-card-title" title="' + e(f.name) + '">' + e(f.name) + '</div>' +
           '<div><span class="pill ' + (isHtml ? 'running' : '') + '">' + badgeText + '</span></div>' +
         '</div>' +
       '</div>' +
       '<p class="stage-file-card-desc">' + desc + '</p>' +
       '<div>' +
-        '<a class="btn btn-primary btn-sm" href="' + e(f.url) + '?download" download>' + iconHtml('download') + '<span>下载原件</span></a>' +
+        downloadLinkHtml(f, 'btn btn-primary btn-sm') +
       '</div>' +
     '</section>'
   );
@@ -701,7 +725,7 @@ function renderVersionStage(v) {
   const decMeta = versionDecisionMeta(v);
   const isReviewable = t.state === 'review' && !v.decision && decMeta.isLatest;
   const isReviseReady = t.state === 'open' && v.decision === 'revise' && decMeta.isLatest;
-  const primaryFile = v.files[Number(selectedFileByVersion[v.id] ?? 0)] || v.files[0];
+  const primaryFile = activeFileForVersion(v);
   const srcVersion = t.sourceVersionId ? state.versions.find(x => x.id === t.sourceVersionId) : null;
   const srcTask = srcVersion ? taskBy(srcVersion.taskId) : null;
 
@@ -711,20 +735,20 @@ function renderVersionStage(v) {
       btn('acceptVersion', iconHtml('check') + '<span>验收通过</span>', v.id, 'btn btn-ok') +
       btn('toggleRevise', iconHtml('rotateCcw') + '<span>退回修改</span>', v.id, 'btn') +
       btn('handoff', iconHtml('arrowRight') + '<span>交给下一棒</span>', v.id, 'btn') +
-      (primaryFile ? '<a class="btn" href="' + e(primaryFile.url) + '?download" download>' + iconHtml('download') + '<span>下载原件</span></a>' : '');
+      downloadLinkHtml(primaryFile);
   } else if (isReviseReady) {
     primaryActions =
       btn('run', iconHtml('play') + '<span>按返工意见重跑</span>', t.id, 'btn btn-primary') +
       btn('handoff', iconHtml('arrowRight') + '<span>指定 V' + v.number + ' 交给下一棒</span>', v.id, 'btn') +
-      (primaryFile ? '<a class="btn" href="' + e(primaryFile.url) + '?download" download>' + iconHtml('download') + '<span>下载原件</span></a>' : '');
+      downloadLinkHtml(primaryFile);
   } else if (!decMeta.isLatest) {
     primaryActions =
       btn('handoff', iconHtml('arrowRight') + '<span>指定 V' + v.number + ' 交给下一棒</span>', v.id, 'btn btn-primary') +
-      (primaryFile ? '<a class="btn" href="' + e(primaryFile.url) + '?download" download>' + iconHtml('download') + '<span>下载原件</span></a>' : '');
+      downloadLinkHtml(primaryFile);
   } else {
     primaryActions =
       btn('handoff', iconHtml('arrowRight') + '<span>交给下一棒 · V' + v.number + '</span>', v.id, 'btn btn-primary') +
-      (primaryFile ? '<a class="btn" href="' + e(primaryFile.url) + '?download" download>' + iconHtml('download') + '<span>下载原件</span></a>' : '');
+      downloadLinkHtml(primaryFile);
   }
 
   const versionStrip = taskVersions.length > 1
@@ -845,13 +869,13 @@ function renderTaskWithoutVersionStage(t) {
       (srcVersion
         ? '<div class="pinned-source-box"><span>已指定交接来源：<button type="button" class="link-inline" data-act="jumpVersion" data-value="' + e(srcVersion.id) + '">「' + e(srcTask?.title || '上游任务') + '」V' + srcVersion.number + '</button></span></div>'
         : '') +
-      '<div class="brief-disclosure-body" style="border-top:0;padding-top:0;margin-top:0;">' + e(t.brief) + '</div>' +
+      '<div class="brief-inline-plain">' + e(t.brief) + '</div>' +
       (t.attachments?.length
         ? '<div class="attachment-chips">' +
             t.attachments.map(a => '<span class="attachment-chip" title="' + e(a.name) + '">' + iconHtml('paperclip') + '<span>' + e(a.name) + '</span></span>').join('') +
           '</div>'
         : '') +
-      '<div class="row" style="display:flex;gap:8px;flex-wrap:wrap;padding-top:4px;">' + actionArea + '</div>' +
+      '<div class="stage-state-actions">' + actionArea + '</div>' +
     '</div>'
   );
 }
@@ -933,8 +957,8 @@ function renderProjectsView() {
         '<span class="view-summary tnum">' + summaryParts.join(' · ') + '</span>' +
       '</div>' +
       '<div class="view-header-actions">' +
-        btn('toggleLogs', iconHtml('terminal') + '<span>运行日志' + (projectRunCount ? ' (' + projectRunCount + ')' : '') + '</span>', '', 'btn btn-ghost btn-sm', 'aria-expanded="' + (logsOpen ? 'true' : 'false') + '"') +
-        btn('openCompose', iconHtml('plus') + '<span>新任务</span>', '', 'btn btn-primary btn-sm') +
+        btn('toggleLogs', iconHtml('terminal') + '<span>运行日志' + (projectRunCount ? ' (' + projectRunCount + ')' : '') + '</span>', '', 'btn btn-ghost btn-sm', 'aria-expanded="' + (logsOpen ? 'true' : 'false') + '" title="展开或收起运行记录 (L)"') +
+        btn('openCompose', iconHtml('plus') + '<span>新任务</span>', '', 'btn btn-primary btn-sm', 'title="发起新任务 (N)"') +
       '</div>' +
     '</header>';
 
@@ -1056,7 +1080,7 @@ function renderInboxView() {
       const v = entry.v;
       const t = taskBy(v.taskId);
       const p = projectBy(t?.projectId);
-      const primary = v.files[0];
+      const primary = activeFileForVersion(v);
       return (
         '<button type="button" class="inbox-row' + (selected ? ' selected' : '') + '" data-act="selectInbox" data-value="' + e(entry.key) + '">' +
           '<div class="inbox-row-top">' +
@@ -1097,13 +1121,13 @@ function renderInboxView() {
       : '');
 
   const current = visibleEntries.find(item => item.key === inboxSelectedKey);
-  let detailHtml = '<div class="studio-start"><p class="field-hint">从左侧选择一条待办即可直接预览和处置。</p></div>';
+  let detailHtml = '<div class="studio-start"><p class="inbox-empty-detail">从左侧选择一条待办即可直接预览和处置。</p></div>';
 
   if (current?.kind === 'review') {
     const v = current.v;
     const t = taskBy(v.taskId);
     const p = projectBy(t?.projectId);
-    const primaryFile = v.files[0];
+    const primaryFile = activeFileForVersion(v);
     detailHtml =
       '<div class="stage-ribbon">' +
         '<div class="stage-ribbon-title">' +
@@ -1118,7 +1142,7 @@ function renderInboxView() {
           btn('acceptVersion', iconHtml('check') + '<span>验收通过</span>', v.id, 'btn btn-ok') +
           btn('toggleRevise', iconHtml('rotateCcw') + '<span>退回修改</span>', v.id, 'btn') +
           btn('jumpVersion', iconHtml('folder') + '<span>在项目中打开</span>', v.id, 'btn btn-ghost') +
-          (primaryFile ? '<a class="btn" href="' + e(primaryFile.url) + '?download" download>' + iconHtml('download') + '<span>下载原件</span></a>' : '') +
+          downloadLinkHtml(primaryFile) +
         '</div>' +
       '</div>' +
       '<div class="stage-lifecycle" aria-label="状态区分：运行结束、交件与验收">' +
@@ -1163,7 +1187,7 @@ function renderInboxView() {
       '<div class="stage-banner error"><span>' + e(run?.error || '未收到可收取的成果，请检查连接或重试。') + '</span></div>' +
       '<div class="stage-state-card">' +
         '<div class="field-label">原任务要求</div>' +
-        '<div class="brief-disclosure-body" style="border-top:0;padding-top:0;margin-top:0;">' + e(t.brief) + '</div>' +
+        '<div class="brief-inline-plain">' + e(t.brief) + '</div>' +
       '</div>';
   }
 
@@ -1171,7 +1195,7 @@ function renderInboxView() {
     header +
     '<div class="inbox-layout">' +
       '<aside class="inbox-queue" aria-label="收件箱待办队列">' +
-        (queueHtml || '<p class="field-hint" style="padding:12px 8px;">当前筛选下暂无条目。</p>') +
+        (queueHtml || '<p class="field-hint inbox-empty-filter">当前筛选下暂无条目。</p>') +
       '</aside>' +
       '<section class="inbox-detail" aria-label="待办详情与快速处置">' + detailHtml + '</section>' +
     '</div>'
@@ -1190,18 +1214,20 @@ function renderConnectionsView() {
         '<span class="view-summary">区分「检测到工具 / 已登录 / 实跑通过」· 不估算额度</span>' +
       '</div>' +
     '</header>' +
-    '<div class="connections-wrap">' +
-      '<div class="connections-grid">' +
-        demoConn.map(c => renderConnectionCard(c, e, btn, iconHtml)).join('') +
-        toolConns.map(c => renderConnectionCard(c, e, btn, iconHtml)).join('') +
-      '</div>' +
-      '<section class="viewer-setting-card" aria-label="内置成果预览开关">' +
-        '<div>' +
-          '<h3>工作台内置成果预览</h3>' +
-          '<p>当前状态：<strong>' + (state.viewers ? '已开启' : '已关闭') + '</strong>。关闭后不再在台面直接显示图片与文档内容，但原件下载、验收与交接仍正常可用。</p>' +
+    '<div class="connections-scroll">' +
+      '<div class="connections-wrap">' +
+        '<div class="connections-grid">' +
+          demoConn.map(c => renderConnectionCard(c, e, btn, iconHtml)).join('') +
+          toolConns.map(c => renderConnectionCard(c, e, btn, iconHtml)).join('') +
         '</div>' +
-        btn('viewer', iconHtml(state.viewers ? 'eyeOff' : 'eye') + '<span>' + (state.viewers ? '关闭内置预览' : '开启内置预览') + '</span>', '', 'btn') +
-      '</section>' +
+        '<section class="viewer-setting-card" aria-label="内置成果预览开关">' +
+          '<div>' +
+            '<h3>工作台内置成果预览</h3>' +
+            '<p>当前状态：<strong>' + (state.viewers ? '已开启' : '已关闭') + '</strong>。关闭后不再在台面直接显示图片与文档内容，但原件下载、验收与交接仍正常可用。</p>' +
+          '</div>' +
+          btn('viewer', iconHtml(state.viewers ? 'eyeOff' : 'eye') + '<span>' + (state.viewers ? '关闭内置预览' : '开启内置预览') + '</span>', '', 'btn') +
+        '</section>' +
+      '</div>' +
     '</div>'
   );
 }
@@ -1219,7 +1245,6 @@ function drawPixelOfficeCanvas() {
   const blocked = state.tasks.filter(t => t.state === 'blocked').length;
 
   ctx.imageSmoothingEnabled = false;
-  // Studio floor & wall
   ctx.fillStyle = '#E8ECF2';
   ctx.fillRect(0, 0, W, H);
   ctx.fillStyle = '#F7F8FA';
@@ -1227,13 +1252,11 @@ function drawPixelOfficeCanvas() {
   ctx.fillStyle = '#D5DCE6';
   ctx.fillRect(0, 34, W, 2);
 
-  // Studio window on back wall
   ctx.fillStyle = '#CFE0F5';
   ctx.fillRect(14, 8, 42, 18);
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(34, 8, 2, 18);
 
-  // Wall pinboard
   ctx.fillStyle = '#DED8CE';
   ctx.fillRect(72, 10, 48, 18);
   ctx.fillStyle = review > 0 ? '#F59E0B' : '#94A3B8';
@@ -1243,24 +1266,21 @@ function drawPixelOfficeCanvas() {
   ctx.fillStyle = '#60A5FA';
   ctx.fillRect(106, 13, 10, 9);
 
-  // Two studio desks
   const desks = [
-    { x: 22, y: 46, active: running > 0, accent: '#2563EB' },
-    { x: 108, y: 46, active: review > 0 || running > 1, accent: '#10B981' },
+    { x: 22, y: 46, active: running > 0 },
+    { x: 108, y: 46, active: review > 0 || running > 1 },
   ];
 
   const bob = running > 0 ? (Math.floor(officeTick / 16) % 2) : 0;
 
   for (let i = 0; i < desks.length; i++) {
     const d = desks[i];
-    // Desk surface
     ctx.fillStyle = '#CBD5E1';
     ctx.fillRect(d.x, d.y + 12, 58, 12);
     ctx.fillStyle = '#94A3B8';
     ctx.fillRect(d.x + 4, d.y + 24, 4, 12);
     ctx.fillRect(d.x + 50, d.y + 24, 4, 12);
 
-    // Monitor
     ctx.fillStyle = '#1E293B';
     ctx.fillRect(d.x + 18, d.y, 22, 13);
     ctx.fillStyle = d.active ? (i === 0 ? '#60A5FA' : '#34D399') : '#475569';
@@ -1268,7 +1288,6 @@ function drawPixelOfficeCanvas() {
     ctx.fillStyle = '#64748B';
     ctx.fillRect(d.x + 27, d.y + 13, 4, 3);
 
-    // Pixel agent figure
     const ax = d.x + (i === 0 ? 6 : 44);
     const ay = d.y - 2 + (i === 0 ? bob : 0);
     ctx.fillStyle = '#1E293B';
@@ -1279,14 +1298,12 @@ function drawPixelOfficeCanvas() {
     ctx.fillRect(ax, ay + 9, 10, 9);
   }
 
-  // Potted studio plant on right
   ctx.fillStyle = '#B45309';
   ctx.fillRect(174, 62, 10, 10);
   ctx.fillStyle = '#15803D';
   ctx.fillRect(172, 52, 14, 10);
   ctx.fillRect(175, 48, 8, 5);
 
-  // Subtle status indicator dot in corner
   ctx.fillStyle = running > 0 ? '#2563EB' : blocked > 0 ? '#DC2626' : review > 0 ? '#D97706' : '#16A34A';
   ctx.fillRect(W - 12, 8, 5, 5);
 }
@@ -1349,13 +1366,13 @@ function renderRail() {
       btn('addProject', iconHtml('plus'), '', 'icon-btn', 'aria-label="新建项目"') +
     '</div>' +
     '<div class="rail-project-list">' +
-      (projectButtons || '<p class="field-hint" style="padding:4px 6px;">暂无项目</p>') +
+      (projectButtons || '<p class="field-hint rail-empty-hint">暂无项目</p>') +
     '</div>' +
     (addingProject
       ? '<form class="rail-inline-form" data-form="project">' +
           '<input name="name" required maxlength="200" placeholder="输入项目名称">' +
-          '<div style="display:flex;gap:6px;">' +
-            '<button type="submit" class="btn btn-primary btn-sm" style="flex:1;">创建</button>' +
+          '<div class="rail-inline-actions">' +
+            '<button type="submit" class="btn btn-primary btn-sm rail-inline-submit">创建</button>' +
             btn('cancelAddProject', '取消', '', 'btn btn-ghost btn-sm') +
           '</div>' +
         '</form>'
@@ -1377,7 +1394,7 @@ function renderRail() {
     '</button>' +
     (officeOpen
       ? '<div class="pixel-office-body">' +
-          '<canvas id="pixel-office-canvas" class="pixel-office-canvas" width="196" height="88" aria-label="像素办公室实时状态小窗"></canvas>' +
+          '<canvas id="pixel-office-canvas" class="pixel-office-canvas" width="196" height="84" aria-label="像素办公室实时状态小窗"></canvas>' +
           '<div class="pixel-office-caption">' + officeCaption + '</div>' +
         '</div>'
       : '');
@@ -1386,6 +1403,8 @@ function renderRail() {
   if (closeBtn && !closeBtn.innerHTML) closeBtn.innerHTML = iconHtml('x');
   const cmdLabel = q('#cmd-trigger-label');
   if (cmdLabel) cmdLabel.innerHTML = iconHtml('search') + '<span>快捷操作</span>';
+  const cmdKbd = q('#cmd-shortcut');
+  if (cmdKbd) cmdKbd.textContent = isMac ? '⌘K' : 'Ctrl K';
 
   const rail = q('#rail');
   const backdrop = q('#rail-backdrop');
@@ -1405,13 +1424,13 @@ function renderRail() {
 function getPaletteCommands(query) {
   const qLower = String(query || '').trim().toLowerCase();
   const items = [
-    { id: 'tab:projects', label: '切换到「项目」工作区', hint: '工作台', act: () => { page = 'projects'; } },
-    { id: 'tab:inbox', label: '切换到「收件箱」', hint: '验收与待处理', act: () => { page = 'inbox'; } },
-    { id: 'tab:connections', label: '切换到「连接」', hint: '工具检查与预览开关', act: () => { page = 'connections'; } },
+    { id: 'tab:projects', label: '切换到「项目」工作区', hint: '工作台', act: () => { page = 'projects'; draw(); } },
+    { id: 'tab:inbox', label: '切换到「收件箱」', hint: '验收与待处理', act: () => { page = 'inbox'; draw(); } },
+    { id: 'tab:connections', label: '切换到「连接」', hint: '工具检查与预览开关', act: () => { page = 'connections'; draw(); } },
     ...(project ? [{ id: 'compose', label: '在当前项目发起「新任务」', hint: projectBy(project)?.name || '', act: () => openTaskModal('') }] : []),
     { id: 'demo', label: '试一张「本地示例单」', hint: '免登录 · 不调用模型', act: () => runDemoAction() },
-    { id: 'office', label: (officeOpen ? '收起' : '展开') + '像素办公室小窗', hint: '左下角', act: () => { officeOpen = !officeOpen; } },
-    ...(page === 'projects' && project ? [{ id: 'logs', label: (logsOpen ? '收起' : '查看') + '当前项目运行日志', hint: '按需展开', act: () => { logsOpen = !logsOpen; } }] : []),
+    { id: 'office', label: (officeOpen ? '收起' : '展开') + '像素办公室小窗', hint: '左下角', act: () => { officeOpen = !officeOpen; draw(); } },
+    ...(page === 'projects' && project ? [{ id: 'logs', label: (logsOpen ? '收起' : '查看') + '当前项目运行日志', hint: '按需展开', act: () => { logsOpen = !logsOpen; draw(); } }] : []),
     ...state.projects.map(p => ({
       id: 'proj:' + p.id,
       label: '打开项目：' + p.name,
@@ -1421,11 +1440,41 @@ function getPaletteCommands(query) {
         selectedTaskId = '';
         selectedVersion = '';
         page = 'projects';
+        draw();
       },
     })),
   ];
   if (!qLower) return items;
   return items.filter(x => x.label.toLowerCase().includes(qLower) || x.hint.toLowerCase().includes(qLower));
+}
+
+function renderPaletteListHtml(cmds, activeIndex) {
+  if (!cmds.length) {
+    return '<p class="field-hint palette-empty">没有匹配的快捷操作</p>';
+  }
+  return cmds.map((c, idx) => (
+    '<button type="button" class="palette-item' + (idx === activeIndex ? ' active' : '') + '" data-act="runPalette" data-value="' + e(c.id) + '">' +
+      '<span>' + e(c.label) + '</span>' +
+      '<small>' + e(c.hint) + '</small>' +
+    '</button>'
+  )).join('');
+}
+
+function syncPinnedSourceBanner(versionId) {
+  const box = q('#pinned-source-banner');
+  const titleEl = q('#compose-title');
+  if (!box) return;
+  const v = versionId ? state.versions.find(x => x.id === versionId) : null;
+  const t = v ? taskBy(v.taskId) : null;
+  if (v) {
+    box.hidden = false;
+    box.innerHTML = '<span>已指定交接来源：<strong>「' + e(t?.title || '任务') + '」V' + v.number + '</strong></span>';
+    if (titleEl) titleEl.textContent = '基于选定版本创建下一棒';
+  } else {
+    box.hidden = true;
+    box.replaceChildren();
+    if (titleEl) titleEl.textContent = '发起新任务';
+  }
 }
 
 function renderModal() {
@@ -1439,16 +1488,17 @@ function renderModal() {
   root.hidden = false;
 
   if (modal.type === 'lightbox') {
+    const safeUrl = isSafeFileUrl(modal.url) ? modal.url : '';
     root.innerHTML =
       '<div class="modal-card wide" role="dialog" aria-modal="true" aria-label="放大查看图片">' +
         '<div class="modal-head">' +
-          '<h2 style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + e(modal.name) + '">' + e(modal.name) + '</h2>' +
-          '<div style="display:flex;gap:8px;align-items:center;">' +
-            '<a class="btn btn-sm" href="' + e(modal.url) + '?download" download>' + iconHtml('download') + '<span>下载原件</span></a>' +
+          '<h2 class="lightbox-title" title="' + e(modal.name) + '">' + e(modal.name) + '</h2>' +
+          '<div class="lightbox-tools">' +
+            (safeUrl ? '<a class="btn btn-sm" href="' + e(safeUrl) + '?download" download>' + iconHtml('download') + '<span>下载原件</span></a>' : '') +
             btn('closeModal', iconHtml('x'), '', 'icon-btn', 'aria-label="关闭大图"') +
           '</div>' +
         '</div>' +
-        '<div class="lightbox-well"><img src="' + e(modal.url) + '" alt="' + e(modal.name) + '"></div>' +
+        '<div class="lightbox-well">' + (safeUrl ? '<img src="' + e(safeUrl) + '" alt="' + e(modal.name) + '">' : '') + '</div>' +
       '</div>';
     return;
   }
@@ -1463,16 +1513,7 @@ function renderModal() {
           '<input id="palette-input" type="text" value="' + e(modal.query) + '" placeholder="输入命令或项目名跳转…（Esc 关闭）" autocomplete="off">' +
           '<kbd>Esc</kbd>' +
         '</div>' +
-        '<div class="palette-list">' +
-          (cmds.length
-            ? cmds.map((c, idx) => (
-                '<button type="button" class="palette-item' + (idx === modal.activeIndex ? ' active' : '') + '" data-act="runPalette" data-value="' + e(c.id) + '">' +
-                  '<span>' + e(c.label) + '</span>' +
-                  '<small>' + e(c.hint) + '</small>' +
-                '</button>'
-              )).join('')
-            : '<p class="field-hint" style="padding:14px 10px;">没有匹配的快捷操作</p>') +
-        '</div>' +
+        '<div class="palette-list">' + renderPaletteListHtml(cmds, modal.activeIndex) + '</div>' +
       '</div>';
     return;
   }
@@ -1485,16 +1526,17 @@ function renderModal() {
     const srcId = t ? t.sourceVersionId : modal.taskData.sourceVersionId;
     const selectedSrc = srcId ? state.versions.find(v => v.id === srcId) : null;
     const prior = t ? versionsForTask(t.id).at(-1) : null;
+    const cancelLabel = modal.kind === 'create-and-run' ? '返回修改' : '取消';
 
     root.innerHTML =
       '<div class="modal-card" role="alertdialog" aria-modal="true" aria-labelledby="approve-title">' +
         '<div class="modal-head">' +
           '<h2 id="approve-title">确认外发资料并运行</h2>' +
-          btn('closeModal', iconHtml('x'), '', 'icon-btn', 'aria-label="关闭"') +
+          btn('cancelApprove', iconHtml('x'), '', 'icon-btn', 'aria-label="关闭"') +
         '</div>' +
         '<p class="conn-next">即将把本单任务标题、交付要求和以下选定资料发送给 <strong>' + e(label) + '</strong> 对应的模型服务：</p>' +
         '<div class="brief-disclosure">' +
-          '<ul style="margin:0;padding-left:18px;display:grid;gap:4px;font-size:13px;">' +
+          '<ul class="approve-list">' +
             '<li>接收工具：<strong>' + e(label) + '</strong></li>' +
             (attachments?.length ? '<li>参考文件：' + e(attachments.map(a => a.name).join('、')) + '</li>' : '<li>参考文件：无</li>') +
             (selectedSrc ? '<li>指定交接来源 V' + selectedSrc.number + '：' + e(selectedSrc.files.map(f => f.name).join('、')) + '</li>' : '') +
@@ -1502,7 +1544,7 @@ function renderModal() {
           '</ul>' +
         '</div>' +
         '<div class="modal-actions">' +
-          btn('closeModal', '取消', '', 'btn') +
+          btn('cancelApprove', cancelLabel, '', 'btn') +
           btn('confirmApprove', iconHtml('play') + '<span>确认外发并运行</span>', '', 'btn btn-primary') +
         '</div>' +
       '</div>';
@@ -1518,6 +1560,7 @@ function renderModal() {
       const hint = c.id === 'demo' ? '免登录 · 本地固定样例' : ready ? '已就绪' : '未就绪（需在连接页检查）';
       return '<option value="' + e(c.id) + '" ' + (ready ? '' : 'disabled') + ' ' + (c.id === (modal.runner || 'demo') ? 'selected' : '') + '>' + e(c.label) + ' · ' + hint + '</option>';
     }).join('');
+    const savedFiles = modal.savedAttachments || [];
 
     root.innerHTML =
       '<div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="compose-title">' +
@@ -1525,10 +1568,10 @@ function renderModal() {
           '<h2 id="compose-title">' + (pinnedV ? '基于选定版本创建下一棒' : '发起新任务') + '</h2>' +
           btn('closeModal', iconHtml('x'), '', 'icon-btn', 'aria-label="关闭"') +
         '</div>' +
-        (pinnedV
-          ? '<div class="pinned-source-box"><span>已锁定交接来源：<strong>「' + e(pinnedTask?.title || '任务') + '」V' + pinnedV.number + '</strong></span></div>'
-          : '') +
-        '<form data-form="task" style="display:grid;gap:12px;">' +
+        '<div id="pinned-source-banner" class="pinned-source-box"' + (pinnedV ? '' : ' hidden') + '>' +
+          (pinnedV ? '<span>已指定交接来源：<strong>「' + e(pinnedTask?.title || '任务') + '」V' + pinnedV.number + '</strong></span>' : '') +
+        '</div>' +
+        '<form data-form="task" class="task-form-body">' +
           '<label class="field"><span class="field-label">任务标题</span><input name="title" required maxlength="200" value="' + e(modal.title || '') + '" placeholder="例如：基于参考简报制作活动海报结构"></label>' +
           '<label class="field"><span class="field-label">交付要求</span><textarea name="brief" required maxlength="20000" rows="4" placeholder="说明想要的成果类型、受众，以及不能改动的部分">' + e(modal.brief || '') + '</textarea></label>' +
           '<div class="form-grid-2">' +
@@ -1544,6 +1587,11 @@ function renderModal() {
               '</select>' +
             '</label>' +
           '</div>' +
+          (savedFiles.length
+            ? '<div class="field"><span class="field-label">已保留的参考附件</span><div class="attachment-chips">' +
+                savedFiles.map((a, idx) => '<button type="button" class="attachment-chip" data-act="removeSavedAttachment" data-value="' + idx + '" title="点击移除 ' + e(a.name) + '">' + iconHtml('paperclip') + '<span>' + e(a.name) + '</span>' + iconHtml('x') + '</button>').join('') +
+              '</div></div>'
+            : '') +
           '<label class="field">' +
             '<span class="field-label">参考附件（可选，最多 4 个，单个不超过 2 MB）</span>' +
             '<input name="attachments" type="file" multiple accept=".png,.jpg,.jpeg,.webp,.md,.txt,.pdf">' +
@@ -1591,7 +1639,6 @@ async function update(mode = true) {
   const changed = JSON.stringify(next) !== JSON.stringify(state);
   state = next;
 
-  // Auto-snap to newly delivered version when a running task finishes
   for (const t of state.tasks) {
     const tVersions = state.versions.filter(v => v.taskId === t.id);
     const latestId = tVersions.at(-1)?.id || '';
@@ -1641,17 +1688,44 @@ async function act(fn) {
 
 function openTaskModal(sourceVersionId = '') {
   lastFocusedBeforeModal = document.activeElement;
-  modal = { type: 'task', sourceVersionId: sourceVersionId || '', title: '', brief: '', runner: 'demo' };
-  focusSelector = 'form[data-form=task] input[name=title]';
-  draw();
+  modal = {
+    type: 'task',
+    sourceVersionId: sourceVersionId || '',
+    title: '',
+    brief: '',
+    runner: 'demo',
+    savedAttachments: [],
+  };
+  renderModal();
+  q('form[data-form=task] input[name=title]')?.focus();
+}
+
+function restoreTaskDraftFromApprove() {
+  if (modal?.type === 'approve' && modal.kind === 'create-and-run') {
+    const d = modal.taskData;
+    modal = {
+      type: 'task',
+      title: d.title,
+      brief: d.brief,
+      runner: d.runner,
+      sourceVersionId: d.sourceVersionId || '',
+      savedAttachments: d.attachments || [],
+    };
+    renderModal();
+    q('form[data-form=task] input[name=title]')?.focus();
+    return true;
+  }
+  return false;
 }
 
 function closeModal() {
   modal = null;
   dirty = false;
   renderModal();
-  if (lastFocusedBeforeModal && lastFocusedBeforeModal.isConnected && typeof lastFocusedBeforeModal.focus === 'function') {
+  if (lastFocusedBeforeModal && lastFocusedBeforeModal !== document.body && lastFocusedBeforeModal.isConnected && typeof lastFocusedBeforeModal.focus === 'function') {
     lastFocusedBeforeModal.focus();
+  } else {
+    q('.nav-item[aria-current="page"]')?.focus();
   }
   lastFocusedBeforeModal = null;
 }
@@ -1695,6 +1769,26 @@ document.addEventListener('click', ev => {
   if (a === 'openNav') { mobileNavOpen = true; draw(); return; }
   if (a === 'closeNav') { mobileNavOpen = false; draw(); return; }
   if (a === 'closeModal') { closeModal(); return; }
+  if (a === 'cancelApprove') {
+    if (!restoreTaskDraftFromApprove()) closeModal();
+    return;
+  }
+
+  if (a === 'removeSavedAttachment' && modal?.type === 'task') {
+    const idx = Number(v);
+    if (Array.isArray(modal.savedAttachments) && idx >= 0 && idx < modal.savedAttachments.length) {
+      const formEl = q('form[data-form="task"]');
+      if (formEl) {
+        modal.title = formEl.elements.title?.value || '';
+        modal.brief = formEl.elements.brief?.value || '';
+        modal.runner = formEl.elements.runner?.value || 'demo';
+        modal.sourceVersionId = formEl.elements.sourceVersionId?.value || '';
+      }
+      modal.savedAttachments.splice(idx, 1);
+      renderModal();
+    }
+    return;
+  }
 
   if (a === 'tab') {
     page = v;
@@ -1764,8 +1858,10 @@ document.addEventListener('click', ev => {
     return;
   }
   if (a === 'lightbox') {
+    const url = b.dataset.url || '';
+    if (!isSafeFileUrl(url)) return;
     lastFocusedBeforeModal = document.activeElement;
-    modal = { type: 'lightbox', url: b.dataset.url || '', name: b.dataset.name || '图片预览' };
+    modal = { type: 'lightbox', url, name: b.dataset.name || '图片预览' };
     focusSelector = '#modal-root [data-act=closeModal]';
     renderModal();
     if (focusSelector) { q(focusSelector)?.focus(); focusSelector = ''; }
@@ -1782,10 +1878,7 @@ document.addEventListener('click', ev => {
   if (a === 'runPalette') {
     const cmd = getPaletteCommands(modal?.query || '').find(c => c.id === v);
     closeModal();
-    if (cmd) {
-      cmd.act();
-      draw();
-    }
+    if (cmd) cmd.act();
     return;
   }
   if (a === 'addProject') {
@@ -1911,7 +2004,16 @@ document.addEventListener('click', ev => {
 
 document.addEventListener('click', ev => {
   if (ev.target.id === 'modal-root') {
-    closeModal();
+    if (!restoreTaskDraftFromApprove()) closeModal();
+  }
+});
+
+document.addEventListener('change', ev => {
+  if (ev.target.name === 'sourceVersionId' && ev.target.closest('form[data-form="task"]')) {
+    if (modal?.type === 'task') {
+      modal.sourceVersionId = ev.target.value;
+    }
+    syncPinnedSourceBanner(ev.target.value);
   }
 });
 
@@ -1921,15 +2023,7 @@ document.addEventListener('input', ev => {
     modal.activeIndex = 0;
     const listEl = q('.palette-list');
     if (listEl) {
-      const cmds = getPaletteCommands(modal.query);
-      listEl.innerHTML = cmds.length
-        ? cmds.map((c, idx) => (
-            '<button type="button" class="palette-item' + (idx === 0 ? ' active' : '') + '" data-act="runPalette" data-value="' + e(c.id) + '">' +
-              '<span>' + e(c.label) + '</span>' +
-              '<small>' + e(c.hint) + '</small>' +
-            '</button>'
-          )).join('')
-        : '<p class="field-hint" style="padding:14px 10px;">没有匹配的快捷操作</p>';
+      listEl.innerHTML = renderPaletteListHtml(getPaletteCommands(modal.query), 0);
     }
     return;
   }
@@ -1967,8 +2061,9 @@ document.addEventListener('submit', ev => {
   }
 
   if (kind === 'task') {
-    const files = f.getAll('attachments').filter(x => x && x.name);
-    if (files.length > 4 || files.some(x => x.size > 2 * 1024 * 1024)) {
+    const newFiles = f.getAll('attachments').filter(x => x && x.name);
+    const saved = modal?.type === 'task' ? (modal.savedAttachments || []) : [];
+    if (saved.length + newFiles.length > 4 || newFiles.some(x => x.size > 2 * 1024 * 1024)) {
       msg('最多附 4 个文件，每个不超过 2 MB');
       return;
     }
@@ -1977,8 +2072,9 @@ document.addEventListener('submit', ev => {
     const title = String(f.get('title') || '');
     const brief = String(f.get('brief') || '');
 
-    Promise.all(files.map(to64)).then(encodedFiles => {
-      const payload = { projectId: project, title, brief, runner, attachments: encodedFiles };
+    Promise.all(newFiles.map(to64)).then(encodedNew => {
+      const attachments = [...saved, ...encodedNew];
+      const payload = { projectId: project, title, brief, runner, attachments };
       if (sourceVersionId) payload.sourceVersionId = sourceVersionId;
 
       if (submitVal === 'run' && !runnerIsDemo(runner)) {
@@ -2025,7 +2121,7 @@ document.addEventListener('keydown', ev => {
   if (ev.key === 'Escape') {
     if (modal) {
       ev.preventDefault();
-      closeModal();
+      if (!restoreTaskDraftFromApprove()) closeModal();
       return;
     }
     if (reviseOpenFor) {
@@ -2062,29 +2158,64 @@ document.addEventListener('keydown', ev => {
     if (ev.key === 'ArrowDown') {
       ev.preventDefault();
       modal.activeIndex = (modal.activeIndex + 1) % cmds.length;
-      qa('.palette-item').forEach((el, idx) => el.classList.toggle('active', idx === modal.activeIndex));
+      const items = qa('.palette-item');
+      items.forEach((el, idx) => el.classList.toggle('active', idx === modal.activeIndex));
+      items[modal.activeIndex]?.scrollIntoView({ block: 'nearest' });
       return;
     }
     if (ev.key === 'ArrowUp') {
       ev.preventDefault();
       modal.activeIndex = (modal.activeIndex - 1 + cmds.length) % cmds.length;
-      qa('.palette-item').forEach((el, idx) => el.classList.toggle('active', idx === modal.activeIndex));
+      const items = qa('.palette-item');
+      items.forEach((el, idx) => el.classList.toggle('active', idx === modal.activeIndex));
+      items[modal.activeIndex]?.scrollIntoView({ block: 'nearest' });
       return;
     }
     if (ev.key === 'Enter') {
       ev.preventDefault();
       const chosen = cmds[modal.activeIndex];
       closeModal();
-      if (chosen) {
-        chosen.act();
-        draw();
-      }
+      if (chosen) chosen.act();
       return;
     }
   }
 
   const inField = ev.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ev.target.tagName);
-  if (inField || modal) return;
+  if (inField || modal || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+
+  if (page === 'projects' && project) {
+    if (ev.key.toLowerCase() === 'n') {
+      ev.preventDefault();
+      openTaskModal('');
+      return;
+    }
+    if (ev.key.toLowerCase() === 'l') {
+      ev.preventDefault();
+      logsOpen = !logsOpen;
+      draw();
+      return;
+    }
+    if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+      const rows = qa('.task-row');
+      if (!rows.length) return;
+      ev.preventDefault();
+      const cur = rows.findIndex(r => r.dataset.value === selectedTaskId);
+      const nextIdx = ev.key === 'ArrowDown'
+        ? Math.min(rows.length - 1, cur + 1)
+        : Math.max(0, cur - 1);
+      const nextId = rows[nextIdx]?.dataset.value;
+      if (nextId && nextId !== selectedTaskId) {
+        selectedTaskId = nextId;
+        selectedVersion = latestVersionForTask(nextId)?.id || '';
+        reviseOpenFor = '';
+        draw();
+        const row = q('.task-row.selected');
+        row?.focus();
+        row?.scrollIntoView({ block: 'nearest' });
+      }
+      return;
+    }
+  }
 
   if (page === 'inbox' && (ev.key === 'ArrowDown' || ev.key === 'ArrowUp')) {
     const rows = qa('.inbox-row');
@@ -2097,6 +2228,9 @@ document.addEventListener('keydown', ev => {
     inboxSelectedKey = rows[nextIdx]?.dataset.value || inboxSelectedKey;
     reviseOpenFor = '';
     draw();
+    const row = q('.inbox-row.selected');
+    row?.focus();
+    row?.scrollIntoView({ block: 'nearest' });
   }
 });
 

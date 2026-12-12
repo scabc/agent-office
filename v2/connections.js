@@ -67,11 +67,15 @@ function connectionSteps(c) {
   const verified = c.state === 'verified';
   const runFailed = c.state === 'failed';
 
+  const versionUnconfirmed = c.state === 'timeout' || (c.state === 'blocked' && !c.auth);
+
   const step1 = !detected
     ? { label: '1. 检测到工具', value: '未发现', cls: 'fail' }
     : c.state === 'incompatible'
       ? { label: '1. 检测到工具', value: '版本不兼容', cls: 'warn' }
-      : { label: '1. 检测到工具', value: '已发现', cls: 'pass' };
+      : versionUnconfirmed
+        ? { label: '1. 检测到工具', value: '待确认', cls: 'warn' }
+        : { label: '1. 检测到工具', value: '已发现', cls: 'pass' };
 
   const step2 = !detected
     ? { label: '2. 已登录', value: '未检查', cls: '' }
