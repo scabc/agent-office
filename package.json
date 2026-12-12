@@ -41,7 +41,11 @@
     "dist:mac:x64": "npm run desktop:build && electron-builder --config electron-builder.yml --mac dmg zip --x64 --publish never",
     "dist:win": "npm run desktop:build && electron-builder --config electron-builder.yml --win --publish never",
     "dist:linux": "npm run desktop:build && electron-builder --config electron-builder.yml --linux --publish never",
-    "dist": "npm run desktop:build && electron-builder --config electron-builder.yml --publish never"
+    "dist": "npm run desktop:build && electron-builder --config electron-builder.yml --publish never",
+    "v2": "node v2/server.mjs",
+    "v2:demo": "node v2/server.mjs --demo",
+    "v2:desktop": "electron v2/desktop.mjs",
+    "test:v2": "node --test v2/core.test.mjs"
   },
   "dependencies": {
     "cors": "^2.8.5",
